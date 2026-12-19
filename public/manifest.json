@@ -1,0 +1,17 @@
+{
+  "name": "PNW Snow Hub",
+  "short_name": "PNW Snow",
+  "description": "Stevens Pass, Summit at Snoqualmie & I-90 Sno-Parks live snow, cams, 7-day planner, pass rules, and Kirkland drive conditions.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b161f",
+  "theme_color": "#0e7490",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

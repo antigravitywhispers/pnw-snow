@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0e7490" />
+  <title>PNW Snow Hub — Stevens, Snoqualmie & I-90 Sno-Parks</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img class="brand-icon" src="/icons/icon.svg" alt="" />
+        <div>
+          <div class="brand-title">PNW Snow Hub</div>
+          <div class="brand-sub">Stevens · Snoqualmie · I-90 Sno-Parks</div>
+        </div>
+      </div>
+
+      <nav class="desktop-nav" aria-label="Primary tabs">
+        <button data-tab="now" class="active">Now</button>
+        <button data-tab="cams">Cams</button>
+        <button data-tab="history">History</button>
+        <button data-tab="plan">Plan &amp; Forecast</button>
+        <button data-tab="drive">Drive</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="unit-toggle" role="group" aria-label="Unit system">
+          <button data-unit="imperial" class="active">in/°F</button>
+          <button data-unit="metric">cm/°C</button>
+        </div>
+        <button id="theme-toggle" class="icon-btn" type="button" title="Toggle Daylight / Dusk theme">Dusk</button>
+        <button id="refresh-all" class="icon-btn" type="button" title="Refresh all live feeds">↻</button>
+      </div>
+    </div>
+  </header>
+
+  <div id="demo-banner" class="demo-banner" hidden>
+    <div class="demo-banner-inner">
+      <strong>Demo Preview</strong>
+      <div id="demo-scenario-chips" class="chip-row"></div>
+      <a href="/" class="small" style="margin-left:auto">Exit demo ↗</a>
+    </div>
+  </div>
+
+  <main class="app-main">
+    <!-- TAB 1: NOW -->
+    <section id="tab-now" class="tab-panel active" aria-label="Current Conditions">
+      <div id="now-root">
+        <div class="card"><div class="empty-note">Loading live Stevens, Snoqualmie &amp; I-90 Sno-Parks conditions…</div></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: CAMS -->
+    <section id="tab-cams" class="tab-panel" aria-label="Live Webcams">
+      <div id="cams-root">
+        <div class="card"><div class="empty-note">Loading resort &amp; WSDOT pass webcams…</div></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: HISTORY -->
+    <section id="tab-history" class="tab-panel" aria-label="Historical Snow, Rain, Temp & Wind">
+      <div id="history-root">
+        <div class="card"><div class="empty-note">Loading 7-day SNOTEL &amp; weather history…</div></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: PLAN & FORECAST -->
+    <section id="tab-plan" class="tab-panel" aria-label="Weekly Trip Planner & 7-Day Multi-Model Forecast">
+      <div id="plan-root">
+        <div class="card"><div class="empty-note">Loading 7-day multi-model snow forecast &amp; weekly planner…</div></div>
+      </div>
+    </section>
+
+    <!-- TAB 5: DRIVE -->
+    <section id="tab-drive" class="tab-panel" aria-label="Kirkland Drive & Pass Conditions">
+      <div id="drive-root">
+        <div class="card"><div class="empty-note">Loading Kirkland routes &amp; WSDOT pass conditions…</div></div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="mobile-tabbar" aria-label="Mobile tabs">
+    <button data-tab="now" class="active"><span class="tab-ico">❄</span><span>Now</span></button>
+    <button data-tab="cams"><span class="tab-ico">📷</span><span>Cams</span></button>
+    <button data-tab="history"><span class="tab-ico">📈</span><span>History</span></button>
+    <button data-tab="plan"><span class="tab-ico">🗓</span><span>Plan</span></button>
+    <button data-tab="drive"><span class="tab-ico">🚗</span><span>Drive</span></button>
+  </nav>
+
+  <!-- Fullscreen Lightbox for Webcams -->
+  <div id="cam-lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Webcam viewer">
+    <div class="lightbox-inner">
+      <div id="lightbox-media" class="lightbox-media"></div>
+      <div class="lightbox-bar">
+        <div>
+          <strong id="lightbox-title"></strong>
+          <div id="lightbox-meta" class="small muted"></div>
+        </div>
+        <div class="chip-row">
+          <button id="lb-prev" class="btn-secondary" type="button">← Prev</button>
+          <button id="lb-next" class="btn-secondary" type="button">Next →</button>
+          <button id="lb-refresh" class="btn-secondary" type="button">↻ Refresh</button>
+          <a id="lb-source" class="btn-secondary" target="_blank" rel="noopener noreferrer">Source ↗</a>
+          <button id="lb-close" class="btn-primary" type="button">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,442 @@
+// Zero-dependency test suite executable under both Node (`node --test`) and headless Firefox SpiderMonkey.
+
+import {
+  evaluatePassAccess,
+  evaluateClosureAlert,
+  evaluateXcGrooming,
+  recommendDiscipline,
+  evaluateDriveStatus,
+  evaluateTravelWindowHazards,
+  buildWeeklyPlan,
+  findForecastWindows,
+  findClosestHistoryPoint,
+  classifyPrecipHour,
+  formatFreshness,
+  cacheBustUrl,
+  fmtSnow,
+  fmtTemp,
+} from '../public/js/snow-engine.js';
+
+import { parsePacificWallClockToIso } from '../functions/api/_lib.js';
+import {
+  parseSnoqualmieReportPal,
+  parseSnoqualmieCamEmbeds,
+  parseStevensOnTheSnow,
+  parseKongsbergersGrooming,
+} from '../functions/api/resorts.js';
+import { parseWsdotPassReports, parseWsdotCamsAndWeather } from '../functions/api/drive.js';
+import { isAllowedCamUrl } from '../functions/api/cam-proxy.js';
+import {
+  validateAndSanitizeBriefing,
+  recordTriggerRequest,
+  saveUploadedBriefing,
+  COOLDOWN_MS,
+  DAILY_ON_DEMAND_CAP,
+} from '../functions/api/_intel-store.js';
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg || 'Assertion failed');
+}
+
+function assertEqual(actual, expected, label = '') {
+  if (actual !== expected) {
+    throw new Error(`${label ? `${label}: ` : ''}expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  }
+}
+
+function makeMockKv() {
+  const map = new Map();
+  return {
+    async get(k, type) {
+      if (!map.has(k)) return null;
+      const v = map.get(k);
+      return type === 'json' ? JSON.parse(v) : v;
+    },
+    async put(k, v) {
+      map.set(k, typeof v === 'string' ? v : JSON.stringify(v));
+    },
+  };
+}
+
+export const TEST_CASES = [
+  {
+    // Verify 2026-27 Stevens Select, Snoqualmie Off-Peak, and Sno-Park access rules across weekdays, weekends, and holiday blackouts.
+    name: 'evaluatePassAccess handles Stevens Select, Snoqualmie Off-Peak, and Sno-Park rules',
+    async fn() {
+      const cases = [
+        // Sat Dec 19: Stevens Select is peak (3 PM+ night only), Snoqualmie Off-Peak is NOT yet peak (valid all day!)
+        { spot: 'stevens', iso: '2026-12-19T18:00:00Z', status: 'night-only', day: false, night: true },
+        { spot: 'snoqualmie', iso: '2026-12-19T18:00:00Z', status: 'all-day', day: true, night: true },
+        // Mon Dec 21: regular off-peak Monday -> valid all day at both resorts
+        { spot: 'stevens', iso: '2026-12-21T19:00:00Z', status: 'all-day', day: true, night: false },
+        { spot: 'snoqualmie', iso: '2026-12-21T19:00:00Z', status: 'all-day', day: true, night: false },
+        // Mon Jan 18 (MLK Day): peak blackout on both resorts
+        { spot: 'stevens', iso: '2027-01-18T19:00:00Z', status: 'blackout-no-night', day: false, night: false },
+        { spot: 'snoqualmie', iso: '2027-01-18T19:00:00Z', status: 'blackout-no-night', day: false, night: false },
+        // Sat Jan 16: both peak -> night-only after 3 PM
+        { spot: 'snoqualmie', iso: '2027-01-16T19:00:00Z', status: 'night-only', day: false, night: true },
+        // Cabin Creek Sno-Park valid all day
+        { spot: 'cabin_creek', iso: '2027-01-18T19:00:00Z', status: 'all-day', day: true, night: true },
+      ];
+      for (const c of cases) {
+        const res = evaluatePassAccess(c.spot, c.iso);
+        assertEqual(res.status, c.status, `${c.spot} ${c.iso} status`);
+        assertEqual(res.dayAllowed, c.day, `${c.spot} ${c.iso} dayAllowed`);
+        assertEqual(res.nightAllowed, c.night, `${c.spot} ${c.iso} nightAllowed`);
+      }
+    },
+  },
+  {
+    // Verify closure alert colors (green/yellow/orange/red) and confirm double-black ("expert") runs are strictly ignored.
+    name: 'evaluateClosureAlert tiers and ignores double-black expert runs',
+    async fn() {
+      const baseLifts = [
+        { name: 'L1', status: 'Open' },
+        { name: 'L2', status: 'Open' },
+        { name: 'L3', status: 'Open' },
+        { name: 'L4', status: 'Open' },
+      ];
+      // Only double-black expert runs closed -> must be green 100%!
+      const onlyExpertClosed = evaluateClosureAlert({
+        resortStatus: 'Open',
+        lifts: baseLifts,
+        trails: [
+          { name: 'Green1', difficulty: 'novice', status: 'Open' },
+          { name: 'Blue1', difficulty: 'intermediate', status: 'Open' },
+          { name: 'Black1', difficulty: 'advanced', status: 'Open' },
+          { name: 'DoubleBlack1', difficulty: 'expert', status: 'Closed' },
+          { name: 'DoubleBlack2', difficulty: 'expert', status: 'Closed' },
+        ],
+      });
+      assertEqual(onlyExpertClosed.level, 'green', 'expert-only closed must be green');
+      assertEqual(onlyExpertClosed.openPct, 100, 'expert-only closed openPct');
+
+      // 80% open (1 single-black closed out of 5) -> yellow
+      const yellowCase = evaluateClosureAlert({
+        resortStatus: 'Open',
+        lifts: baseLifts,
+        trails: [
+          { difficulty: 'novice', status: 'Open' },
+          { difficulty: 'intermediate', status: 'Open' },
+          { difficulty: 'intermediate', status: 'Open' },
+          { difficulty: 'advanced', status: 'Open' },
+          { difficulty: 'advanced', status: 'Closed' },
+        ],
+      });
+      assertEqual(yellowCase.level, 'yellow', '80% open must be yellow');
+
+      // 60% open (<75%) -> orange
+      const orangeCase = evaluateClosureAlert({
+        resortStatus: 'Open',
+        liftsOpen: 10,
+        liftsTotal: 14,
+        runsOpen: 35,
+        runsTotal: 57,
+      });
+      assertEqual(orangeCase.level, 'orange', '<75% open must be orange');
+
+      // 47% open (<50%) -> red
+      const redCase = evaluateClosureAlert({
+        resortStatus: 'Open',
+        liftsOpen: 8,
+        liftsTotal: 14,
+        runsOpen: 27,
+        runsTotal: 57,
+      });
+      assertEqual(redCase.level, 'red', '<50% open must be red');
+
+      // Closed resort -> red
+      const closedCase = evaluateClosureAlert({ resortStatus: 'Closed', liftsOpen: 0, liftsTotal: 25, runsOpen: 0, runsTotal: 126 });
+      assertEqual(closedCase.level, 'red', 'closed resort must be red');
+    },
+  },
+  {
+    // Verify discipline recommender matches user preferences across powder, light powder/slush, firm groomed, rain, and XC.
+    name: 'recommendDiscipline picks correct snow sport across all 5 disciplines',
+    async fn() {
+      const cases = [
+        { type: 'resort', cond: { snow24In: 12, rain24In: 0, tempF: 26, windGustMph: 20, freezingLevelFt: 2500, baseElevFt: 4000 }, primary: 'Snowboard' },
+        { type: 'resort', cond: { snow24In: 3, rain24In: 0, tempF: 29, windGustMph: 14, freezingLevelFt: 2800, baseElevFt: 3000 }, primary: 'Snowskate' },
+        { type: 'resort', cond: { snow24In: 0, rain24In: 0, tempF: 36, windGustMph: 10, freezingLevelFt: 3400, baseElevFt: 3000 }, primary: 'Snowskate' },
+        { type: 'resort', cond: { snow24In: 0.5, rain24In: 0, tempF: 24, windGustMph: 12, freezingLevelFt: 2000, baseElevFt: 4000 }, primary: 'Alpine Ski' },
+        { type: 'resort', cond: { snow24In: 0, rain24In: 0.4, tempF: 39, windGustMph: 25, freezingLevelFt: 5500, baseElevFt: 3000 }, primary: 'Hold / Wait' },
+        { type: 'xc', cond: { snow24In: 7, rain24In: 0, tempF: 25, baseElevFt: 2500 }, primary: 'Classic XC' },
+        { type: 'xc', cond: { snow24In: 0.5, rain24In: 0, tempF: 26, baseElevFt: 2500 }, primary: 'Skate XC' },
+        { type: 'xc', cond: { snow24In: 0, rain24In: 0, tempF: 22, hadRainThenFreeze: true, baseElevFt: 2500 }, primary: 'Skip XC' },
+      ];
+      for (const c of cases) {
+        const res = recommendDiscipline(c.cond, c.type);
+        assertEqual(res.primary, c.primary, `${c.type} ${JSON.stringify(c.cond)}`);
+      }
+    },
+  },
+  {
+    // Verify XC grooming verdicts reject ice/washed-out reports, caution on no-grooming heavy snow, and green-light corduroy.
+    name: 'evaluateXcGrooming parses Kongsbergers prose into actionable verdicts',
+    async fn() {
+      const icy = evaluateXcGrooming('Trails refroze into a sheet of ice overnight.', [], {});
+      assertEqual(icy.tier, 'avoid', 'icy should avoid');
+
+      const washed = evaluateXcGrooming('Pouring rain washed out lower trails.', [], {});
+      assertEqual(washed.tier, 'avoid', 'washed out should avoid');
+
+      const wetHeavy = evaluateXcGrooming('Wet heavy bottomless snow. No grooming this morning.', [], { snow24In: 5 });
+      assertEqual(wetHeavy.tier, 'caution', 'no grooming heavy snow should caution');
+      assertEqual(wetHeavy.discipline, 'Classic XC', 'heavy snow recommends Classic XC');
+
+      const groomed = evaluateXcGrooming('Freshly groomed corduroy and classic tracks set.', [{ name: 'The Road', status: 'Groomed' }], { snow24In: 0.5, tempF: 26 });
+      assertEqual(groomed.tier, 'great', 'fresh corduroy should be great');
+      assertEqual(groomed.discipline, 'Skate XC', 'firm corduroy prefers Skate XC');
+    },
+  },
+  {
+    // Verify WSDOT traction rules map accurately to the Mazda CX-50 (AWD + snow tires + chains in back).
+    name: 'evaluateDriveStatus tailors WSDOT traction badges for Mazda CX-50 AWD + snow tires',
+    async fn() {
+      const awdClears = evaluateDriveStatus(
+        { eastbound: 'Chains required on all vehicles except all wheel drive.', roadCondition: 'Compact snow' },
+        [],
+        []
+      );
+      assertEqual(awdClears.level, 'green', 'CX-50 AWD clears chains-except-AWD');
+
+      const chainsAll = evaluateDriveStatus(
+        { eastbound: 'Chains required on all vehicles.', roadCondition: 'Heavy snow' },
+        [],
+        []
+      );
+      assertEqual(chainsAll.level, 'orange', 'chains on all vehicles (including AWD) triggers orange');
+
+      const closed = evaluateDriveStatus(
+        { eastbound: 'Pass closed due to avalanche control.' },
+        [],
+        []
+      );
+      assertEqual(closed.level, 'red', 'pass closed triggers red');
+    },
+  },
+  {
+    // Verify Weekly Trip Recommender prefers Monday/Friday weekdays over Weekend Nights when weekday conditions are solid, and flags Weekend Nights when storms only hit weekends.
+    name: 'buildWeeklyPlan prefers Mon/Fri when good and flags Weekend Nights when superior',
+    async fn() {
+      // Scenario A: Both Mon Dec 21 and Sat Dec 19 have good snow -> Monday weekday should win
+      const dailyGoodMon = {
+        stevens: [
+          { dateKey: '2026-12-19', snowIn: 7, rainIn: 0, tempAvgF: 27, maxWindGustMph: 20, avgFreezingFt: 2500 },
+          { dateKey: '2026-12-21', snowIn: 8, rainIn: 0, tempAvgF: 26, maxWindGustMph: 16, avgFreezingFt: 2400 },
+        ],
+        snoqualmie: [],
+        cabin_creek: [{ dateKey: '2026-12-20', snowIn: 1, rainIn: 0, tempAvgF: 27, maxWindGustMph: 10, avgFreezingFt: 2300 }],
+      };
+      const planA = buildWeeklyPlan(dailyGoodMon);
+      assert(planA.bestWeekdayResort?.dateKey === '2026-12-21', 'Monday should be top weekday resort');
+      assert(planA.headline.includes('Prefer Mon 12/21'), `Expected Monday preference headline, got: ${planA.headline}`);
+      assert(planA.bestWeekendXc?.spotId === 'cabin_creek', 'Weekend XC should pick Cabin Creek');
+
+      // Scenario B: Rain on Monday & Friday, big powder on Saturday night -> Weekend Night should win
+      const dailyWeekendOnly = {
+        stevens: [
+          { dateKey: '2026-12-19', snowIn: 12, rainIn: 0, tempAvgF: 25, maxWindGustMph: 18, avgFreezingFt: 2400 },
+          { dateKey: '2026-12-21', snowIn: 0, rainIn: 0.6, tempAvgF: 40, maxWindGustMph: 20, avgFreezingFt: 5800 },
+          { dateKey: '2026-12-25', snowIn: 0, rainIn: 0.5, tempAvgF: 39, maxWindGustMph: 20, avgFreezingFt: 5600 },
+        ],
+      };
+      const planB = buildWeeklyPlan(dailyWeekendOnly);
+      assert(planB.headline.includes('Weekend Night'), `Expected Weekend Night headline, got: ${planB.headline}`);
+    },
+  },
+  {
+    // Verify precipitation classifier, storm window detection, history nearest-point matching, freshness, cacheBustUrl, and units.
+    name: 'engine utilities handle precip classification, storm windows, history scrub, and data URIs',
+    async fn() {
+      assertEqual(classifyPrecipHour({ snowfallIn: 0.5, rainIn: 0, tempF: 26 }), 'snow');
+      assertEqual(classifyPrecipHour({ snowfallIn: 0, rainIn: 0.15, tempF: 38 }), 'rain');
+      assertEqual(classifyPrecipHour({ snowfallIn: 0.2, rainIn: 0.08, tempF: 33 }), 'mix');
+      assertEqual(classifyPrecipHour({ snowfallIn: 0, rainIn: 0, precipIn: 0 }), 'dry');
+
+      const hours = Array.from({ length: 10 }, (_, i) => ({
+        timeIso: new Date(Date.UTC(2026, 11, 19, 12 + i)).toISOString(),
+        snowfallIn: i >= 2 && i <= 6 ? 0.8 : 0,
+        rainIn: 0,
+        tempF: 27,
+        freezingLevelFt: 2600,
+        windGustMph: 22,
+      }));
+      const wins = findForecastWindows(hours, 3500);
+      assertEqual(wins.length, 1, 'should detect 1 storm window');
+      assertEqual(wins[0].id, 'S1');
+      assertEqual(wins[0].totalSnowIn, 4);
+
+      const closest = findClosestHistoryPoint(
+        [{ ts: 1000, v: 1 }, { ts: 4000, v: 2 }, { ts: 9000, v: 3 }],
+        4200,
+        500
+      );
+      assertEqual(closest?.v, 2, 'nearest history point');
+
+      assertEqual(cacheBustUrl('data:image/svg+xml,abc', 123), 'data:image/svg+xml,abc', 'must not mutate data URIs');
+      assert(cacheBustUrl('https://x.test/cam.jpg', 99).includes('_t=99'), 'must bust normal URLs');
+
+      const fresh = formatFreshness('2026-12-19T19:00:00Z', 60, Date.parse('2026-12-19T19:20:00Z'));
+      assertEqual(fresh.isStale, false);
+      const stale = formatFreshness('2026-12-19T17:00:00Z', 60, Date.parse('2026-12-19T19:20:00Z'));
+      assertEqual(stale.isStale, true);
+
+      assertEqual(fmtSnow(10, 'metric'), '25.4 cm');
+      assertEqual(fmtTemp(32, 'metric'), '0°C');
+
+      const haz = evaluateTravelWindowHazards(
+        [{ timeIso: '2026-12-19T19:00:00Z', snowfallIn: 0.9, rainIn: 0, windGustMph: 25, tempF: 27 }],
+        '2026-12-19',
+        false
+      );
+      assertEqual(haz.outbound.risk, 'high', 'heavy snow rate in outbound window should flag high risk');
+    },
+  },
+  {
+    // Verify Pacific wall-clock to UTC ISO conversion handles both winter PST (-08:00) and summer PDT (-07:00) accurately.
+    name: 'parsePacificWallClockToIso handles PST, PDT, and forced SNOTEL PST accurately',
+    async fn() {
+      assertEqual(parsePacificWallClockToIso('2026-12-19 10:00'), '2026-12-19T18:00:00.000Z', 'winter PST');
+      assertEqual(parsePacificWallClockToIso('2026-07-15 10:00'), '2026-07-15T17:00:00.000Z', 'summer PDT');
+      assertEqual(parsePacificWallClockToIso('2026-07-15 10:00', { forcePst: true }), '2026-07-15T18:00:00.000Z', 'SNOTEL forced PST');
+    },
+  },
+  {
+    // Regression test real upstream parser fixtures for Snoqualmie ReportPal, Stevens OnTheSnow, Kongsbergers, WSDOT (TemperatureFarhenheit typo), and cam-proxy allowlist.
+    name: 'upstream edge parsers handle live HTML/JSON fixtures and strict cam-proxy allowlist',
+    async fn() {
+      const snoq = parseSnoqualmieReportPal({
+        updated: '2026-12-19T19:03:10Z',
+        operations: { resortStatus: 'Closed' },
+        currentConditions: {
+          resortwide: { numLiftsOpen: 0, numLiftsTotal: 25, numTrailsOpen: 0, numTrailsTotal: 126 },
+          resortLocations: { location: [{ name: 'Summit West', snow24Hours: { inches: '10' }, base: { inches: '24' } }] },
+        },
+        comments: { comment: [{ text: '<p><b>Dec 19</b> Opening tomorrow at Summit West!</p>' }] },
+        facilities: {
+          areas: {
+            area: [
+              {
+                name: 'Summit West',
+                lifts: { lift: [{ name: 'Pacific Crest', status: 'Closed' }] },
+                trails: { trail: [{ name: 'Wildside', status: 'Closed', difficulty: 'advanced' }] },
+              },
+              { name: 'Terrain Parks', lifts: null, trails: null },
+            ],
+          },
+        },
+      });
+      assertEqual(snoq.snow24In, 10);
+      assert(snoq.dailyReport.text.includes('Opening tomorrow'), 'Snoqualmie comment parsed');
+
+      const embeds = parseSnoqualmieCamEmbeds(
+        '<iframe src="https://camstreamer.com/embed/ABC123?rel=0" title="Silver Fir Base"></iframe>'
+      );
+      assertEqual(embeds.length, 1);
+      assertEqual(embeds[0].title, 'Snoqualmie · Silver Fir Base');
+
+      const stev = parseStevensOnTheSnow(
+        '\\"openFlag\\":1,\\"lifts\\":{\\"open\\":8,\\"total\\":14,\\"details\\":null},\\"runs\\":{\\"open\\":27,\\"openPercent\\":47,\\"total\\":57,\\"details\\":null},\\"snow\\":{\\"base\\":null,\\"middle\\":172.72,\\"summit\\":null,\\"last24\\":58.42,\\"last48\\":76.2,\\"last72\\":88.9}',
+        'https://ots-webcams.s3.amazonaws.com/427/24794/2026-12-19_1933/xl.jpg'
+      );
+      assertEqual(stev.resort.liftsOpen, 8);
+      assertEqual(stev.resort.snow24In, 23);
+      assertEqual(stev.cams.length, 1);
+
+      const kongs = parseKongsbergersGrooming(`
+        <h2>Trail Grooming Status (as of Saturday, Dec 19)</h2>
+        <table><tr><td>The Road</td><td>Groomed</td></tr><tr><td>Trollhaugen Trails</td><td>Rolled</td></tr></table>
+        <h2>Trail Groomer Reports</h2>
+        <span class="timestamp">Saturday, Dec 19, 2026 4:36 am PST</span>
+        We have received wet heavy snow. No grooming this morning.
+      `);
+      assertEqual(kongs.cabinCreekTrails.find((t) => t.name === 'The Road')?.status, 'Groomed');
+      assertEqual(kongs.erlingStordahlTrails.find((t) => t.name === 'Trollhaugen Trails')?.status, 'Rolled');
+      assertEqual(kongs.reports.length, 1);
+      assertEqual(kongs.reports[0].timestampIso, '2026-12-19T12:36:00.000Z');
+
+      const passes = parseWsdotPassReports({
+        features: [
+          { attributes: { PassName: 'Stevens Pass US 2', Elevation: 4061, Weather: 'Snowing.', RoadCondition: 'Compact snow', PublicMessage1: 'Chains required except AWD' } },
+        ],
+      });
+      assertEqual(passes.stevens.elevationFt, 4061);
+
+      const ws = parseWsdotCamsAndWeather(
+        { features: [{ attributes: { OBJECTID: 1, CameraTitle: 'I-90 at MP 52: Snoqualmie Summit', ImageURL: 'https://images.wsdot.wa.gov/sc/090VC05200.jpg' }, geometry: { x: -121.4, y: 47.4 } }] },
+        { features: [{ attributes: { OBJECTID: 2, WeatherStationDescription: 'Stampede Pass', TemperatureFarhenheit: '27', WindSpeed: '6' } }] }
+      );
+      assertEqual(ws.cams.length, 1);
+      assertEqual(ws.weatherStations[0].tempF, 27, 'handles WSDOT TemperatureFarhenheit typo');
+
+      assertEqual(isAllowedCamUrl('https://images.wsdot.wa.gov/sc/090VC05200.jpg'), true);
+      assertEqual(isAllowedCamUrl('https://evil.example.com/ssrf.jpg'), false);
+      assertEqual(isAllowedCamUrl('http://images.wsdot.wa.gov/insecure.jpg'), false);
+    },
+  },
+  {
+    // Verify AI/Reddit intel briefing sanitization, 2-hour global cooldown, daily cap enforcement, and kill switch.
+    name: 'intel store enforces schema sanitization, 2-hour cooldown, daily cap, and kill switch',
+    async fn() {
+      const check = validateAndSanitizeBriefing({
+        headline: '<b>Storm</b> alert',
+        redditIssues: [{ spotId: 'stevens', severity: 'high', title: '<script>x</script>Lot A full', summary: 'Filled early', url: 'javascript:alert(1)' }],
+      });
+      assertEqual(check.ok, true);
+      assertEqual(check.briefing.headline, 'Storm alert', 'strips HTML tags');
+      assertEqual(check.briefing.redditIssues[0].url, null, 'rejects non-http(s) URLs');
+
+      const kv = makeMockKv();
+      const env = { INTEL_KV: kv, INTEL_TRIGGER_ENABLED: 'true' };
+      const t0 = Date.parse('2026-12-19T16:00:00Z');
+
+      // First trigger succeeds
+      const r1 = await recordTriggerRequest(env, t0);
+      assertEqual(r1.ok, true, 'first trigger allowed');
+      // Upload clears pending and records run
+      await saveUploadedBriefing(env, check.briefing, t0 + 60_000);
+      // Immediate second trigger blocked by 2h cooldown
+      const r2 = await recordTriggerRequest(env, t0 + 10 * 60_000);
+      assertEqual(r2.ok, false, 'within 2h cooldown must be rejected');
+      assertEqual(r2.code, 'cooldown');
+      // Trigger after 2h + 1m succeeds
+      const r3 = await recordTriggerRequest(env, t0 + COOLDOWN_MS + 120_000);
+      assertEqual(r3.ok, true, 'after 2h cooldown must succeed');
+
+      // Exhaust daily on-demand cap
+      let now = t0 + COOLDOWN_MS + 180_000;
+      await saveUploadedBriefing(env, check.briefing, now);
+      for (let i = 2; i < DAILY_ON_DEMAND_CAP; i++) {
+        now += COOLDOWN_MS + 60_000;
+        const ok = await recordTriggerRequest(env, now);
+        assertEqual(ok.ok, true, `run ${i + 1} within daily cap`);
+        await saveUploadedBriefing(env, check.briefing, now + 30_000);
+      }
+      const capped = await recordTriggerRequest(env, now + COOLDOWN_MS + 60_000);
+      assertEqual(capped.ok, false, 'exceeding daily cap rejected');
+      assertEqual(capped.code, 'daily_cap');
+
+      // Kill switch blocks triggers immediately
+      const paused = await recordTriggerRequest({ INTEL_KV: kv, INTEL_TRIGGER_ENABLED: 'false' }, now + 99999999);
+      assertEqual(paused.code, 'disabled');
+    },
+  },
+];
+
+export async function runAllTests() {
+  const results = [];
+  let passed = 0;
+  let failed = 0;
+  for (const tc of TEST_CASES) {
+    try {
+      await tc.fn();
+      passed++;
+      results.push({ name: tc.name, ok: true });
+    } catch (err) {
+      failed++;
+      results.push({ name: tc.name, ok: false, error: String(err?.stack || err) });
+    }
+  }
+  return { passed, failed, results };
+}

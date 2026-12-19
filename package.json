@@ -1,0 +1,13 @@
+{
+  "name": "pnw-snow",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "PNW Snow Hub — mobile-first PWA for Stevens Pass, Summit at Snoqualmie, and I-90 Sno-Parks (Cabin Creek, Crystal Springs / Erling Stordahl, Hyak).",
+  "scripts": {
+    "dev": "node dev-server.mjs",
+    "dev:wrangler": "npx wrangler pages dev public --port 8788",
+    "deploy": "npx wrangler pages deploy public --project-name pnw-snow",
+    "test": "node --test tests/*.test.mjs"
+  }
+}
