@@ -1,5 +1,5 @@
 {
-  "checkedAtUtc": "2026-12-20T10:39:03Z",
+  "checkedAtUtc": "2026-12-20T19:48:12Z",
   "baseUrl": "https://pnw-snow.pages.dev",
   "checks": [
     {
@@ -21,7 +21,7 @@
     {
       "name": "Summit at Snoqualmie Report Completeness",
       "passed": true,
-      "detail": "appLen=2098, endsClean=True (tail='orms. View current road conditions.'), sourcePhraseMatch=True, rawEntities=False",
+      "detail": "appLen=2093, endsClean=True (tail='orms. View current road conditions.'), sourcePhraseMatch=True, rawEntities=False",
       "appShot": "02_app_blogs_and_grooming.png",
       "sourceShot": "02_src_snoqualmie_report.png",
       "sourceUrl": "https://www.summitatsnoqualmie.com/mountain-report"
@@ -29,7 +29,7 @@
     {
       "name": "Kongsbergers XC Grooming Report",
       "passed": true,
-      "detail": "present=True, timestampMatched='Saturday, Dec 19, 2026 4:36 am PST', cleanEntities=True, tail='rooming can begin. Think snow\u2026'",
+      "detail": "present=True, timestampMatched='Sunday, Dec 20, 2026 4:28 am PST', cleanEntities=True, tail='nd Roller Coaster. Think snow\u2026'",
       "appShot": "02_app_blogs_and_grooming.png",
       "sourceShot": "02_src_kongsbergers.png",
       "sourceUrl": "https://www.kongsbergers.org/GroomingReport.html"
@@ -37,7 +37,7 @@
     {
       "name": "WSDOT Stevens & Snoqualmie Pass Conditions",
       "passed": true,
-      "detail": "US-2 Stevens matched 'traction tires' (True); I-90 Snoqualmie matched 'no restrictions' (True)",
+      "detail": "US-2 Stevens matched 'chains required' (True); I-90 Snoqualmie matched 'chains required' (True)",
       "appShot": "03_app_drive_passes.png",
       "sourceShot": "03_src_wsdot_stevens.png, 03_src_wsdot_snoqualmie.png",
       "sourceUrl": "https://wsdot.com/travel/real-time/mountainpasses/stevens"
