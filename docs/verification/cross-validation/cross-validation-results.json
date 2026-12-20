@@ -1,11 +1,11 @@
 {
-  "checkedAtUtc": "2026-12-20T19:48:12Z",
-  "baseUrl": "https://pnw-snow.pages.dev",
+  "checkedAtUtc": "2026-12-20T22:09:22Z",
+  "baseUrl": "https://snow.thomasmanning.dev",
   "checks": [
     {
       "name": "Stevens Pass Live Courtyard Cam",
       "passed": true,
-      "detail": "app embed='https://player.brownrice.com/embed/stevenspasscourtyard' matched against 5 live streams on stevenspass.com",
+      "detail": "app official Brownrice url='https://player.brownrice.com/embed/stevenspasscourtyard' (live iframes=0) matched against 5 streams on stevenspass.com",
       "appShot": "01_app_featured_cams.png",
       "sourceShot": "01_src_stevens_cams.png",
       "sourceUrl": "https://www.stevenspass.com/the-mountain/mountain-conditions/mountain-cams.aspx"
