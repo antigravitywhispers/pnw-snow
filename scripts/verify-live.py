@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """
-Stage 3 Live Production Verification for PNW Snow Hub (https://pnw-snow.pages.dev/).
-1. Spot-checks every deployed /api/* endpoint with curl -s (including /api/cam-proxy SSRF allowlist & INTEL_KV).
-2. Loads the live production site in headless Firefox Marionette across all 5 tabs (Desktop + Mobile, Daylight + Dusk),
-   verifying 0 JS errors & 0 horizontal overflows and saving screenshots.
-
-Usage:
-  python3 scripts/verify-live.py [--base-url https://pnw-snow.pages.dev] [--shots-dir docs/verification/screenshots]
+Stage 3 Live Production Verification & Performance Audit for PNW Snow Hub (https://pnw-snow.pages.dev/).
+1. Edge API Latency Check (cold + warm pass with curl -s -w TTFB/total/size) + /api/cam-proxy SSRF allowlist & INTEL_KV.
+2. Live Headless Firefox Browser Performance Audit (cold & warm Navigation/Paint timing: FCP, DCL, loadEvent)
+   and Resource Waterfall Audit (zero duplicate /api/* or cam fetches, zero off-tab cams/iframes on Now boot,
+   zero demo-data.js loaded on live boot).
+3. Live Desktop (all 5 tabs Daylight + Now Dusk) & Mobile (Now Dusk) rendering & screenshot capture.
 """
 import argparse
 import base64
@@ -20,25 +19,32 @@ import time
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def curl_json(base, path):
+def curl_timed(base, path):
     p = subprocess.run(
-        ["curl", "-sS", "--max-time", "20", "-w", "\n__CODE__:%{http_code}", f"{base}{path}"],
+        [
+            "curl", "-sS", "--max-time", "20", "-D", "-",
+            "-w", "\n__METRICS__:%{http_code} %{size_download} %{time_starttransfer} %{time_total}",
+            f"{base}{path}",
+        ],
         capture_output=True,
         text=True,
     )
-    body, code = p.stdout.rsplit("__CODE__:", 1) if "__CODE__:" in p.stdout else (p.stdout, "ERR")
-    code = code.strip()
-    return code, (json.loads(body) if code == "200" else None), body[:240]
-
-
-def curl_get_headers(base, path):
-    p = subprocess.run(
-        ["curl", "-sS", "--max-time", "15", "-D", "-", "-o", "/dev/null", f"{base}{path}"],
-        capture_output=True,
-        text=True,
-    )
-    lines = [l.strip() for l in p.stdout.splitlines() if l.strip()]
-    return (lines[0] if lines else "ERR"), next((l for l in lines if l.lower().startswith("content-type:")), "")
+    out = p.stdout
+    body_and_hdr, metrics = out.rsplit("__METRICS__:", 1) if "__METRICS__:" in out else (out, "ERR 0 0 0")
+    parts = metrics.strip().split()
+    code, size, ttfb, total = parts[0], int(parts[1]), float(parts[2]), float(parts[3])
+    hdrs, _, body = body_and_hdr.partition("\r\n\r\n")
+    if not body and "\n\n" in body_and_hdr:
+        hdrs, _, body = body_and_hdr.partition("\n\n")
+    edge_cache = ""
+    ct = ""
+    for ln in hdrs.splitlines():
+        low = ln.lower()
+        if low.startswith("x-edge-cache:"):
+            edge_cache = ln.split(":", 1)[1].strip()
+        elif low.startswith("content-type:"):
+            ct = ln.split(":", 1)[1].strip()
+    return {"code": code, "size": size, "ttfb": ttfb, "total": total, "edgeCache": edge_cache, "contentType": ct, "body": body}
 
 
 class Marionette:
@@ -98,23 +104,47 @@ def main():
     base = args.base_url.rstrip("/")
     os.makedirs(args.shots_dir, exist_ok=True)
 
-    # 1. Live API spot-checks
-    for path in ["/api/resorts", "/api/forecast?mode=all", "/api/history", "/api/drive", "/api/intel"]:
-        code, data, raw = curl_json(base, path)
-        assert code == "200" and data, f"{path} failed: {code} {raw}"
-        if path == "/api/intel":
-            assert data.get("kvConfigured") is True, f"INTEL_KV not bound: {data}"
-        print(f"  [PASS] GET {path} -> HTTP 200")
+    print("=== 1. EDGE API LATENCY AUDIT (COLD + WARM) ===")
+    endpoints = [
+        "/api/resorts",
+        "/api/forecast?mode=all",
+        "/api/history",
+        "/api/drive",
+        "/api/intel",
+        "/api/cam-proxy?url=https%3A%2F%2Fimages.wsdot.wa.gov%2Fsc%2F090VC05200.jpg",
+    ]
+    api_metrics = {}
+    for ep in endpoints:
+        m1 = curl_timed(base, ep)
+        m2 = curl_timed(base, ep)
+        api_metrics[ep] = {"pass1": m1, "pass2": m2}
+        print(
+            f"  {ep:<26} pass1={m1['code']} {m1['size']}B ttfb={m1['ttfb']:.3f}s total={m1['total']:.3f}s ({m1['edgeCache'] or '-'}) | "
+            f"warm={m2['code']} ttfb={m2['ttfb']:.3f}s total={m2['total']:.3f}s ({m2['edgeCache'] or '-'})"
+        )
+        assert m1["code"] == "200" and m2["code"] == "200", f"{ep} non-200"
+        if ep == "/api/intel":
+            d = json.loads(m2["body"])
+            assert d.get("kvConfigured") is True, f"INTEL_KV not bound: {d}"
+        if ep == "/api/resorts":
+            d = json.loads(m2["body"])
+            stevens_cams = d.get("cams", {}).get("stevens", [])
+            assert any("player.brownrice.com/embed/stevenspasscourtyard" in (c.get("embedUrl") or "") for c in stevens_cams), (
+                f"Expected live Brownrice Stevens Courtyard embed, got: {stevens_cams}"
+            )
+        if ep.startswith("/api/cam-proxy"):
+            assert "image/" in m2["contentType"].lower(), f"cam-proxy content-type bad: {m2['contentType']}"
+        else:
+            # Warm cache target < 1.0s
+            assert m2["total"] < 1.0, f"Warm endpoint {ep} exceeded 1.0s budget: {m2['total']:.3f}s"
 
-    ok_st, ok_ct = curl_get_headers(base, "/api/cam-proxy?url=https%3A%2F%2Fimages.wsdot.wa.gov%2Fsc%2F090VC05200.jpg")
-    bad_st, _ = curl_get_headers(base, "/api/cam-proxy?url=https%3A%2F%2Fevil.example.com%2Fx.jpg")
-    assert "200" in ok_st and "image/" in ok_ct.lower(), f"cam-proxy good failed: {ok_st} {ok_ct}"
-    assert "403" in bad_st, f"cam-proxy allowlist failed: {bad_st}"
-    print(f"  [PASS] GET /api/cam-proxy allowlist verified ({ok_st} {ok_ct} / blocked {bad_st})")
+    bad_cam = curl_timed(base, "/api/cam-proxy?url=https%3A%2F%2Fevil.example.com%2Fx.jpg")
+    assert bad_cam["code"] == "403", f"cam-proxy SSRF block failed: {bad_cam['code']}"
+    print("  [PASS] /api/cam-proxy allowlist blocked disallowed host with HTTP 403")
 
-    # 2. Live UI rendering in headless Firefox
+    print("\n=== 2. BROWSER NAVIGATION, PAINT TIMING & RESOURCE WATERFALL AUDIT ===")
     mport = find_free_port()
-    pdir = tempfile.mkdtemp(prefix="ff-snow-live-")
+    pdir = tempfile.mkdtemp(prefix="ff-snow-perf-")
     with open(os.path.join(pdir, "user.js"), "w") as f:
         f.write(f'user_pref("marionette.port", {mport});\nuser_pref("marionette.enabled", true);\n')
     env = os.environ.copy()
@@ -129,19 +159,65 @@ def main():
             except Exception:
                 time.sleep(0.25)
         assert client, "Firefox Marionette failed"
-        client.cmd("WebDriver:NewSession", {"capabilities": {"alwaysMatch": {"pageLoadStrategy": "eager"}}})
+        client.cmd("WebDriver:NewSession", {"capabilities": {"alwaysMatch": {"pageLoadStrategy": "normal"}}})
         client.cmd("WebDriver:SetWindowRect", {"width": 1280, "height": 800})
-        client.cmd("WebDriver:Navigate", {"url": f"{base}/"})
 
         def js(code, a=None):
             return client.cmd("WebDriver:ExecuteScript", {"script": code, "args": a or []}).get("value")
 
+        def collect_perf(label):
+            for _ in range(40):
+                if js("return document.querySelectorAll('#tab-now .spot-tile').length >= 5;"):
+                    break
+                time.sleep(0.2)
+            time.sleep(1.0)
+            perf = js("""
+              const nav = performance.getEntriesByType('navigation')[0] || {};
+              const paints = Object.fromEntries(performance.getEntriesByType('paint').map(p => [p.name, Math.round(p.startTime)]));
+              const res = performance.getEntriesByType('resource').map(r => ({ name: r.name, type: r.initiatorType, dur: Math.round(r.duration) }));
+              const apiUrls = res.filter(r => r.name.includes('/api/')).map(r => r.name);
+              const camUrls = res.filter(r => r.name.includes('cam-proxy') || r.name.includes('images.wsdot')).map(r => r.name);
+              const iframes = [...document.querySelectorAll('iframe')].map(f => ({ src: f.src, hidden: !f.closest('.tab-panel.active') }));
+              const demoLoaded = res.some(r => r.name.includes('demo-data.js'));
+              return {
+                fcpMs: paints['first-contentful-paint'] ?? null,
+                dclMs: Math.round(nav.domContentLoadedEventEnd || 0),
+                loadMs: Math.round(nav.loadEventEnd || 0),
+                resourceCount: res.length,
+                apiCount: apiUrls.length,
+                uniqueApiCount: new Set(apiUrls).size,
+                camCount: camUrls.length,
+                hiddenIframes: iframes.filter(i => i.hidden).length,
+                visibleIframes: iframes.filter(i => !i.hidden).length,
+                demoLoaded,
+              };
+            """)
+            print(
+                f"  [{label}] FCP={perf['fcpMs']}ms DCL={perf['dclMs']}ms loadEvent={perf['loadMs']}ms | "
+                f"resources={perf['resourceCount']} apis={perf['apiCount']} (unique {perf['uniqueApiCount']}) "
+                f"cams={perf['camCount']} visibleIframes={perf['visibleIframes']} hiddenIframes={perf['hiddenIframes']} demoLoaded={perf['demoLoaded']}"
+            )
+            return perf
+
+        # Cold load (empty localStorage)
+        client.cmd("WebDriver:Navigate", {"url": f"{base}/"})
+        cold_perf = collect_perf("COLD")
+        assert cold_perf["apiCount"] == cold_perf["uniqueApiCount"], f"Duplicate /api/* fetches on cold load: {cold_perf}"
+        assert cold_perf["hiddenIframes"] == 0, f"Hidden off-tab iframes mounted on boot: {cold_perf}"
+        assert cold_perf["camCount"] == 0, f"Off-tab WSDOT image cams fetched on Now boot: {cold_perf}"
+        assert cold_perf["demoLoaded"] is False, "demo-data.js should not load on live production"
+
+        # Warm load (navigating via about:blank so localStorage 30m SWR cache + browser cache kick in)
+        client.cmd("WebDriver:Navigate", {"url": "about:blank"})
+        time.sleep(0.2)
+        client.cmd("WebDriver:Navigate", {"url": f"{base}/"})
+        warm_perf = collect_perf("WARM")
+        assert warm_perf["apiCount"] == warm_perf["uniqueApiCount"], f"Duplicate /api/* fetches on warm load: {warm_perf}"
+        assert warm_perf["hiddenIframes"] == 0, f"Hidden off-tab iframes mounted on warm boot: {warm_perf}"
+        assert warm_perf["demoLoaded"] is False, "demo-data.js should not load on live warm boot"
+
+        print("\n=== 3. LIVE UI SCREENSHOTS (5 TABS + DUSK + MOBILE) ===")
         js("window.__errors=[];window.addEventListener('error',e=>window.__errors.push(e.message));window.addEventListener('unhandledrejection',e=>window.__errors.push(String(e.reason)));")
-        for _ in range(40):
-            if js("return document.querySelectorAll('#tab-now .spot-tile').length >= 5;"):
-                break
-            time.sleep(0.35)
-        time.sleep(1.5)
 
         def shot(name):
             b64 = client.cmd("WebDriver:TakeScreenshot", {"full": False}).get("value")
@@ -150,17 +226,17 @@ def main():
 
         for tab in ["now", "cams", "history", "plan", "drive"]:
             js("document.querySelector(`.desktop-nav [data-tab='${arguments[0]}']`)?.click();", [tab])
-            time.sleep(0.7)
+            time.sleep(1.2 if tab in ("now", "cams") else 0.7)
             info = js("return {sw:document.documentElement.scrollWidth,iw:window.innerWidth,tl:document.querySelector('.tab-panel.active')?.innerText?.length||0,e:window.__errors};")
             assert info["sw"] <= info["iw"] + 2 and info["tl"] > 150 and len(info["e"]) == 0, f"Live {tab} failed: {info}"
             shot(f"live_desktop_{tab}")
             print(f"  [PASS] Live Desktop [{tab}] ({info['sw']}/{info['iw']}, 0 errors)")
 
         js("document.querySelector('.desktop-nav [data-tab=\"now\"]')?.click(); document.getElementById('theme-toggle')?.click();")
-        time.sleep(0.4)
+        time.sleep(0.5)
         shot("live_desktop_now_dusk")
         client.cmd("WebDriver:SetWindowRect", {"width": 390, "height": 844})
-        time.sleep(0.4)
+        time.sleep(0.5)
         mob = js("return {sw:document.documentElement.scrollWidth,iw:window.innerWidth,e:window.__errors};")
         assert mob["sw"] <= mob["iw"] + 2 and len(mob["e"]) == 0, f"Live mobile failed: {mob}"
         shot("live_mobile_now_dusk")

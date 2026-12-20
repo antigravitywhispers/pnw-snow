@@ -13,15 +13,19 @@ import {
   classifyPrecipHour,
   formatFreshness,
   cacheBustUrl,
+  readValidClientCache,
+  CLIENT_CACHE_TTL_MS,
+  CLIENT_CACHE_VERSION,
   fmtSnow,
   fmtTemp,
 } from '../public/js/snow-engine.js';
 
-import { parsePacificWallClockToIso } from '../functions/api/_lib.js';
+import { parsePacificWallClockToIso, decodeHtmlEntities } from '../functions/api/_lib.js';
 import {
   parseSnoqualmieReportPal,
   parseSnoqualmieCamEmbeds,
   parseStevensOnTheSnow,
+  parseStevensBlogPosts,
   parseKongsbergersGrooming,
 } from '../functions/api/resorts.js';
 import { parseWsdotPassReports, parseWsdotCamsAndWeather } from '../functions/api/drive.js';
@@ -188,6 +192,9 @@ export const TEST_CASES = [
       const groomed = evaluateXcGrooming('Freshly groomed corduroy and classic tracks set.', [{ name: 'The Road', status: 'Groomed' }], { snow24In: 0.5, tempF: 26 });
       assertEqual(groomed.tier, 'great', 'fresh corduroy should be great');
       assertEqual(groomed.discipline, 'Skate XC', 'firm corduroy prefers Skate XC');
+
+      const missing = evaluateXcGrooming('', [], { snow24In: 0, rain24In: 0, tempF: 26 }, { hasReport: false });
+      assertEqual(missing.tier, 'unknown', 'missing grooming report must not invent Good verdict');
     },
   },
   {
@@ -300,6 +307,22 @@ export const TEST_CASES = [
         false
       );
       assertEqual(haz.outbound.risk, 'high', 'heavy snow rate in outbound window should flag high risk');
+
+      // Short-TTL (30m) SWR client cache: <=30m hydrates immediately, >30m is strictly purged
+      const nowMs = Date.parse('2026-12-20T05:00:00Z');
+      const freshCache = readValidClientCache(
+        JSON.stringify({ version: CLIENT_CACHE_VERSION, savedAtMs: nowMs - 10 * 60_000, data: { resorts: { ok: 1 } } }),
+        nowMs
+      );
+      assertEqual(freshCache.valid, true, '10m old cache must hydrate');
+      assertEqual(freshCache.ageMin, 10);
+
+      const expiredCache = readValidClientCache(
+        JSON.stringify({ version: CLIENT_CACHE_VERSION, savedAtMs: nowMs - CLIENT_CACHE_TTL_MS - 1000, data: { resorts: { ok: 1 } } }),
+        nowMs
+      );
+      assertEqual(expiredCache.valid, false, '>30m old cache must NOT hydrate');
+      assertEqual(expiredCache.expired, true, '>30m old cache must be marked expired for purge');
     },
   },
   {
@@ -315,6 +338,7 @@ export const TEST_CASES = [
     // Regression test real upstream parser fixtures for Snoqualmie ReportPal, Stevens OnTheSnow, Kongsbergers, WSDOT (TemperatureFarhenheit typo), and cam-proxy allowlist.
     name: 'upstream edge parsers handle live HTML/JSON fixtures and strict cam-proxy allowlist',
     async fn() {
+      const snoqLong = 'A'.repeat(2800) + ' Stay tuned and keep thinking snow!';
       const snoq = parseSnoqualmieReportPal({
         updated: '2026-12-19T19:03:10Z',
         operations: { resortStatus: 'Closed' },
@@ -322,7 +346,7 @@ export const TEST_CASES = [
           resortwide: { numLiftsOpen: 0, numLiftsTotal: 25, numTrailsOpen: 0, numTrailsTotal: 126 },
           resortLocations: { location: [{ name: 'Summit West', snow24Hours: { inches: '10' }, base: { inches: '24' } }] },
         },
-        comments: { comment: [{ text: '<p><b>Dec 19</b> Opening tomorrow at Summit West!</p>' }] },
+        comments: { comment: [{ text: `<p><b>Dec 19</b> Opening tomorrow at Summit West! ${snoqLong}</p>` }, { text: '<p><b>Dec 18</b> Earlier update.</p>' }] },
         facilities: {
           areas: {
             area: [
@@ -337,7 +361,16 @@ export const TEST_CASES = [
         },
       });
       assertEqual(snoq.snow24In, 10);
-      assert(snoq.dailyReport.text.includes('Opening tomorrow'), 'Snoqualmie comment parsed');
+      assert(snoq.dailyReport.text.endsWith('Stay tuned and keep thinking snow!'), 'Snoqualmie latest report must NEVER truncate mid-word');
+      assertEqual(snoq.dailyReport.olderEntries.length, 1, 'Earlier Snoqualmie entries preserved separately');
+
+      const stevensPosts = parseStevensBlogPosts([
+        { title: { rendered: 'Winter Update: Dec. 18, 2026' }, date_gmt: '2026-12-18T23:54:18', link: 'https://blog.stevenspass.com/winter-update-dec-18-2026/', content: { rendered: '<p>Hi Everyone &ndash; 7th Heaven opened&hellip; See you on the slopes!</p>' } },
+      ]);
+      assertEqual(stevensPosts.length, 1);
+      assert(stevensPosts[0].text.includes('–') && stevensPosts[0].text.includes('…'), 'HTML entities decoded cleanly');
+      assert(stevensPosts[0].text.endsWith('See you on the slopes!'), 'Stevens blog post preserved untruncated');
+      assertEqual(decodeHtmlEntities('Think snow&hellip;'), 'Think snow…');
 
       const embeds = parseSnoqualmieCamEmbeds(
         '<iframe src="https://camstreamer.com/embed/ABC123?rel=0" title="Silver Fir Base"></iframe>'

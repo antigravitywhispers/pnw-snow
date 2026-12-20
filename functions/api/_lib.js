@@ -8,11 +8,44 @@ export function jsonResponse(payload, { status = 200, cacheSeconds = 60, headers
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
-      'cache-control': cacheSeconds > 0 ? `public, max-age=${cacheSeconds}` : 'no-store',
+      'cache-control': cacheSeconds > 0 ? `public, max-age=${cacheSeconds}, s-maxage=${cacheSeconds}` : 'no-store',
       'access-control-allow-origin': '*',
       ...headers,
     },
   });
+}
+
+/**
+ * Cloudflare PoP-wide edge cache helper (`caches.default`) with graceful no-op in local dev.
+ */
+export async function withEdgeCache(request, waitUntil, cacheKeyUrl, ttlSeconds, producer) {
+  const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+  const cacheKey = new Request(cacheKeyUrl, { method: 'GET' });
+  if (edgeCache && ttlSeconds > 0) {
+    try {
+      const hit = await edgeCache.match(cacheKey);
+      if (hit) {
+        const res = new Response(hit.body, hit);
+        res.headers.set('x-edge-cache', 'HIT');
+        return res;
+      }
+    } catch {}
+  }
+
+  const response = await producer();
+  if (edgeCache && ttlSeconds > 0 && response && response.ok) {
+    const toStore = response.clone();
+    toStore.headers.set('cache-control', `public, max-age=${ttlSeconds}, s-maxage=${ttlSeconds}`);
+    const putPromise = edgeCache.put(cacheKey, toStore).catch(() => {});
+    if (typeof waitUntil === 'function') waitUntil(putPromise);
+    else await putPromise;
+  }
+  if (response) {
+    const out = new Response(response.body, response);
+    out.headers.set('x-edge-cache', 'MISS');
+    return out;
+  }
+  return response;
 }
 
 export async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
@@ -126,7 +159,13 @@ export function decodeHtmlEntities(str = '') {
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#39;|&apos;|&rsquo;|&lsquo;/gi, "'")
+    .replace(/&rdquo;|&ldquo;/gi, '"')
+    .replace(/&hellip;/gi, '…')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&mdash;/gi, '—')
+    .replace(/&deg;/gi, '°')
+    .replace(/&bull;|&diams;/gi, '·')
     .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
     .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
 }

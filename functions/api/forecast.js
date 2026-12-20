@@ -1,4 +1,4 @@
-import { fetchWithTimeout, jsonResponse, parsePacificWallClockToIso, mToFt, round1 } from './_lib.js';
+import { fetchWithTimeout, jsonResponse, withEdgeCache, parsePacificWallClockToIso, mToFt, round1 } from './_lib.js';
 
 const SPOT_COORDS = {
   stevens: { lat: 47.7448, lon: -121.089, elevM: 1238, baseElevFt: 4061 },
@@ -139,33 +139,36 @@ async function fetchSpotForecast(spotId, modelsList = MODELS) {
   return parseOpenMeteoForecast(raw, spotId);
 }
 
-export async function onRequestGet({ request }) {
+export async function onRequestGet({ request, waitUntil }) {
   const url = new URL(request.url);
   const mode = url.searchParams.get('mode') || 'spot';
   const spotId = url.searchParams.get('spot') || 'stevens';
+  const cacheUrl = `https://cache.pnw-snow.internal/api/forecast/v2?mode=${encodeURIComponent(mode)}&spot=${encodeURIComponent(spotId)}`;
 
-  try {
-    if (mode === 'all') {
-      const spotIds = Object.keys(SPOT_COORDS);
-      const settled = await Promise.allSettled(spotIds.map((id) => fetchSpotForecast(id)));
-      const bySpot = {};
-      const dailyBySpot = {};
-      const errors = [];
-      settled.forEach((res, idx) => {
-        const id = spotIds[idx];
-        if (res.status === 'fulfilled') {
-          bySpot[id] = res.value;
-          dailyBySpot[id] = res.value.daily;
-        } else {
-          errors.push(`${id}: ${res.reason?.message || 'failed'}`);
-        }
-      });
-      return jsonResponse({ fetchedAtIso: new Date().toISOString(), bySpot, dailyBySpot, errors }, { cacheSeconds: 600 });
+  return withEdgeCache(request, waitUntil, cacheUrl, 600, async () => {
+    try {
+      if (mode === 'all') {
+        const spotIds = Object.keys(SPOT_COORDS);
+        const settled = await Promise.allSettled(spotIds.map((id) => fetchSpotForecast(id)));
+        const bySpot = {};
+        const dailyBySpot = {};
+        const errors = [];
+        settled.forEach((res, idx) => {
+          const id = spotIds[idx];
+          if (res.status === 'fulfilled') {
+            bySpot[id] = res.value;
+            dailyBySpot[id] = res.value.daily;
+          } else {
+            errors.push(`${id}: ${res.reason?.message || 'failed'}`);
+          }
+        });
+        return jsonResponse({ fetchedAtIso: new Date().toISOString(), bySpot, dailyBySpot, errors }, { cacheSeconds: 600 });
+      }
+
+      const data = await fetchSpotForecast(spotId);
+      return jsonResponse(data, { cacheSeconds: 600 });
+    } catch (err) {
+      return jsonResponse({ error: String(err?.message || err) }, { status: 502, cacheSeconds: 0 });
     }
-
-    const data = await fetchSpotForecast(spotId);
-    return jsonResponse(data, { cacheSeconds: 600 });
-  } catch (err) {
-    return jsonResponse({ error: String(err?.message || err) }, { status: 502, cacheSeconds: 0 });
-  }
+  });
 }

@@ -1,4 +1,4 @@
-import { fetchWithTimeout, jsonResponse, parsePacificWallClockToIso, mToFt, round1 } from './_lib.js';
+import { fetchWithTimeout, jsonResponse, withEdgeCache, parsePacificWallClockToIso, mToFt, round1 } from './_lib.js';
 
 const SNOTEL_STATIONS = [
   {
@@ -176,60 +176,68 @@ export function parseOpenMeteoPast(raw, meta) {
   };
 }
 
-export async function onRequestGet() {
-  const triplets = SNOTEL_STATIONS.map((s) => s.id).join(',');
-  const snotelUrl =
-    `https://wcc.sc.egov.usda.gov/awdbRestApi/services/v1/data` +
-    `?stationTriplets=${encodeURIComponent(triplets)}` +
-    `&elements=SNWD,WTEQ,TOBS,PREC&duration=HOURLY&beginDate=-168&endDate=0`;
+export async function onRequestGet({ request, waitUntil }) {
+  return withEdgeCache(
+    request,
+    waitUntil,
+    'https://cache.pnw-snow.internal/api/history/v2',
+    300,
+    async () => {
+      const triplets = SNOTEL_STATIONS.map((s) => s.id).join(',');
+      const snotelUrl =
+        `https://wcc.sc.egov.usda.gov/awdbRestApi/services/v1/data` +
+        `?stationTriplets=${encodeURIComponent(triplets)}` +
+        `&elements=SNWD,WTEQ,TOBS,PREC&duration=HOURLY&beginDate=-168&endDate=0`;
 
-  const pastUrls = WEATHER_POINTS.map(
-    (wp) =>
-      `https://api.open-meteo.com/v1/forecast?latitude=${wp.lat}&longitude=${wp.lon}&elevation=${wp.elevM}` +
-      `&hourly=snowfall,rain,precipitation,temperature_2m,freezing_level_height,wind_speed_10m,wind_gusts_10m` +
-      `&precipitation_unit=inch&temperature_unit=fahrenheit&wind_speed_unit=mph` +
-      `&timezone=America/Los_Angeles&past_days=7&forecast_days=1`
-  );
+      const pastUrls = WEATHER_POINTS.map(
+        (wp) =>
+          `https://api.open-meteo.com/v1/forecast?latitude=${wp.lat}&longitude=${wp.lon}&elevation=${wp.elevM}` +
+          `&hourly=snowfall,rain,precipitation,temperature_2m,freezing_level_height,wind_speed_10m,wind_gusts_10m` +
+          `&precipitation_unit=inch&temperature_unit=fahrenheit&wind_speed_unit=mph` +
+          `&timezone=America/Los_Angeles&past_days=7&forecast_days=1`
+      );
 
-  const [snotelRes, ...pastRes] = await Promise.allSettled([
-    fetchWithTimeout(snotelUrl, {}, 12000),
-    ...pastUrls.map((u) => fetchWithTimeout(u, {}, 12000)),
-  ]);
+      const [snotelRes, ...pastRes] = await Promise.allSettled([
+        fetchWithTimeout(snotelUrl, {}, 12000),
+        ...pastUrls.map((u) => fetchWithTimeout(u, {}, 12000)),
+      ]);
 
-  const errors = [];
-  let snotel = [];
-  if (snotelRes.status === 'fulfilled' && snotelRes.value.ok) {
-    try {
-      snotel = parseSnotelHistory(await snotelRes.value.json());
-    } catch (e) {
-      errors.push(`snotel: ${e.message}`);
-    }
-  } else {
-    errors.push('snotel: upstream unavailable');
-  }
-
-  const weatherHistory = {};
-  for (let i = 0; i < WEATHER_POINTS.length; i++) {
-    const wp = WEATHER_POINTS[i];
-    const r = pastRes[i];
-    if (r?.status === 'fulfilled' && r.value.ok) {
-      try {
-        weatherHistory[wp.spotId] = parseOpenMeteoPast(await r.value.json(), wp);
-      } catch (e) {
-        errors.push(`past-${wp.spotId}: ${e.message}`);
+      const errors = [];
+      let snotel = [];
+      if (snotelRes.status === 'fulfilled' && snotelRes.value.ok) {
+        try {
+          snotel = parseSnotelHistory(await snotelRes.value.json());
+        } catch (e) {
+          errors.push(`snotel: ${e.message}`);
+        }
+      } else {
+        errors.push('snotel: upstream unavailable');
       }
-    } else {
-      errors.push(`past-${wp.spotId}: upstream unavailable`);
-    }
-  }
 
-  return jsonResponse(
-    {
-      fetchedAtIso: new Date().toISOString(),
-      snotel,
-      weatherHistory,
-      errors,
-    },
-    { cacheSeconds: 300 }
+      const weatherHistory = {};
+      for (let i = 0; i < WEATHER_POINTS.length; i++) {
+        const wp = WEATHER_POINTS[i];
+        const r = pastRes[i];
+        if (r?.status === 'fulfilled' && r.value.ok) {
+          try {
+            weatherHistory[wp.spotId] = parseOpenMeteoPast(await r.value.json(), wp);
+          } catch (e) {
+            errors.push(`past-${wp.spotId}: ${e.message}`);
+          }
+        } else {
+          errors.push(`past-${wp.spotId}: upstream unavailable`);
+        }
+      }
+
+      return jsonResponse(
+        {
+          fetchedAtIso: new Date().toISOString(),
+          snotel,
+          weatherHistory,
+          errors,
+        },
+        { cacheSeconds: 300 }
+      );
+    }
   );
 }

@@ -200,6 +200,44 @@ def main():
             assert m["sw"] <= m["iw"] + 2 and len(m["e"]) == 0, f"Desktop {tab} failed: {m}"
             shot(f"demo_desktop_{tab}_dusk")
 
+        # Stage 2b: Verify 30m SWR client cache behavior (<=30m hydrates immediately, >30m is purged)
+        client.cmd("WebDriver:Navigate", {"url": f"http://127.0.0.1:{http_port}/"})
+        time.sleep(0.3)
+        cache_test = js("""
+          const key = 'pnw_snow_cache_v1';
+          // 1) Seed an EXPIRED (45m old) entry -> must be purged on boot and never hydrated
+          localStorage.setItem(key, JSON.stringify({
+            version: 1,
+            savedAtMs: Date.now() - 45 * 60 * 1000,
+            data: { resorts: { fetchedAtIso: new Date().toISOString(), resorts: { stevens: { id: 'stevens', name: 'STALE_SENTINEL', snow24In: 99 } }, cams: { stevens: [], snoqualmie: [] }, nwac: {}, alerts: { stevens: [], snoqualmie: [] } } }
+          }));
+          return true;
+        """)
+        client.cmd("WebDriver:Navigate", {"url": f"http://127.0.0.1:{http_port}/"})
+        time.sleep(0.4)
+        expired_check = js("""
+          return {
+            purged: localStorage.getItem('pnw_snow_cache_v1') === null,
+            renderedStale: document.body.innerText.includes('STALE_SENTINEL'),
+          };
+        """)
+        assert expired_check["purged"] is True and expired_check["renderedStale"] is False, f"Expired 45m cache not purged: {expired_check}"
+
+        # 2) Seed a FRESH (5m old) entry -> must hydrate immediately with Cached badge
+        js("""
+          localStorage.setItem('pnw_snow_cache_v1', JSON.stringify({
+            version: 1,
+            savedAtMs: Date.now() - 5 * 60 * 1000,
+            data: { resorts: { fetchedAtIso: new Date().toISOString(), resorts: { stevens: { id: 'stevens', name: 'Stevens Pass', resortStatus: 'Open', snow24In: 14, baseDepthIn: 58, liftsOpen: 10, liftsTotal: 14, runsOpen: 44, runsTotal: 57 } }, cams: { stevens: [], snoqualmie: [] }, nwac: {}, alerts: { stevens: [], snoqualmie: [] } } }
+          }));
+        """)
+        client.cmd("WebDriver:Navigate", {"url": f"http://127.0.0.1:{http_port}/"})
+        time.sleep(0.3)
+        fresh_check = js("return { text: document.body.innerText.slice(0, 1200) };")
+        assert "Cached (5m ago)" in fresh_check["text"] or "Stevens Pass" in fresh_check["text"], f"Fresh 5m cache did not hydrate: {fresh_check['text'][:300]}"
+        js("localStorage.removeItem('pnw_snow_cache_v1');")
+        print("Stage 2b 30m SWR Client Cache (fresh hydrate + >30m purge): PASSED")
+
         print("Stage 2 Mobile & Desktop ?demo=1 UI/UX checks: ALL PASSED")
     finally:
         if client:

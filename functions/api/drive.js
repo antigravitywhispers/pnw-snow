@@ -1,4 +1,4 @@
-import { fetchWithTimeout, jsonResponse, round1 } from './_lib.js';
+import { fetchWithTimeout, jsonResponse, withEdgeCache, round1 } from './_lib.js';
 
 const KIRKLAND = { lat: 47.6769, lon: -122.2087 };
 
@@ -205,96 +205,99 @@ async function fetchRouteForDest(dest, tomtomKey) {
   };
 }
 
-export async function onRequestGet({ env }) {
+export async function onRequestGet({ request, env, waitUntil }) {
   const tomtomKey = env?.TOMTOM_API_KEY || '';
+  const cacheUrl = `https://cache.pnw-snow.internal/api/drive/v2?tt=${tomtomKey ? '1' : '0'}`;
 
-  const [passesRes, alertsRes, camsRes, wxRes, ...routeResults] = await Promise.allSettled([
-    fetchWithTimeout(
-      'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoMtPassReports/FeatureServer/0/query?where=1%3D1&outFields=*&f=json'
-    ),
-    fetchWithTimeout(
-      'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoRoadAlerts/FeatureServer/0/query?where=1%3D1&geometry=-122.3,47.2,-120.85,47.85&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&outFields=*&f=json'
-    ),
-    fetchWithTimeout(
-      'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoCamerasWeather/FeatureServer/0/query?where=1%3D1&geometry=-121.75,47.20,-120.95,47.82&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&outFields=*&f=json'
-    ),
-    fetchWithTimeout(
-      'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoCamerasWeather/FeatureServer/1/query?where=1%3D1&geometry=-121.75,47.20,-120.95,47.82&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&outFields=*&f=json'
-    ),
-    ...DESTINATIONS.map((d) => fetchRouteForDest(d, tomtomKey)),
-  ]);
+  return withEdgeCache(request, waitUntil, cacheUrl, 180, async () => {
+    const [passesRes, alertsRes, camsRes, wxRes, ...routeResults] = await Promise.allSettled([
+      fetchWithTimeout(
+        'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoMtPassReports/FeatureServer/0/query?where=1%3D1&outFields=*&f=json'
+      ),
+      fetchWithTimeout(
+        'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoRoadAlerts/FeatureServer/0/query?where=1%3D1&geometry=-122.3,47.2,-120.85,47.85&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&outFields=*&f=json'
+      ),
+      fetchWithTimeout(
+        'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoCamerasWeather/FeatureServer/0/query?where=1%3D1&geometry=-121.75,47.20,-120.95,47.82&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&outFields=*&f=json'
+      ),
+      fetchWithTimeout(
+        'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoCamerasWeather/FeatureServer/1/query?where=1%3D1&geometry=-121.75,47.20,-120.95,47.82&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&outFields=*&f=json'
+      ),
+      ...DESTINATIONS.map((d) => fetchRouteForDest(d, tomtomKey)),
+    ]);
 
-  const errors = [];
-  let passes = {};
-  if (passesRes.status === 'fulfilled' && passesRes.value.ok) {
-    try {
-      passes = parseWsdotPassReports(await passesRes.value.json());
-    } catch (e) {
-      errors.push(`wsdot-passes: ${e.message}`);
+    const errors = [];
+    let passes = {};
+    if (passesRes.status === 'fulfilled' && passesRes.value.ok) {
+      try {
+        passes = parseWsdotPassReports(await passesRes.value.json());
+      } catch (e) {
+        errors.push(`wsdot-passes: ${e.message}`);
+      }
+    } else {
+      errors.push('wsdot-passes: upstream unavailable');
     }
-  } else {
-    errors.push('wsdot-passes: upstream unavailable');
-  }
 
-  let roadAlerts = [];
-  if (alertsRes.status === 'fulfilled' && alertsRes.value.ok) {
-    try {
-      roadAlerts = parseWsdotRoadAlerts(await alertsRes.value.json());
-    } catch (e) {
-      errors.push(`wsdot-alerts: ${e.message}`);
+    let roadAlerts = [];
+    if (alertsRes.status === 'fulfilled' && alertsRes.value.ok) {
+      try {
+        roadAlerts = parseWsdotRoadAlerts(await alertsRes.value.json());
+      } catch (e) {
+        errors.push(`wsdot-alerts: ${e.message}`);
+      }
     }
-  }
 
-  let cams = [];
-  let weatherStations = [];
-  if (camsRes.status === 'fulfilled' && camsRes.value.ok) {
-    try {
-      const camsJson = await camsRes.value.json();
-      const wxJson = wxRes.status === 'fulfilled' && wxRes.value.ok ? await wxRes.value.json() : {};
-      const parsed = parseWsdotCamsAndWeather(camsJson, wxJson);
-      cams = parsed.cams;
-      weatherStations = parsed.weatherStations;
-    } catch (e) {
-      errors.push(`wsdot-cams: ${e.message}`);
+    let cams = [];
+    let weatherStations = [];
+    if (camsRes.status === 'fulfilled' && camsRes.value.ok) {
+      try {
+        const camsJson = await camsRes.value.json();
+        const wxJson = wxRes.status === 'fulfilled' && wxRes.value.ok ? await wxRes.value.json() : {};
+        const parsed = parseWsdotCamsAndWeather(camsJson, wxJson);
+        cams = parsed.cams;
+        weatherStations = parsed.weatherStations;
+      } catch (e) {
+        errors.push(`wsdot-cams: ${e.message}`);
+      }
     }
-  }
 
-  const routes = {};
-  for (let i = 0; i < DESTINATIONS.length; i++) {
-    const dest = DESTINATIONS[i];
-    const rr = routeResults[i];
-    routes[dest.id] =
-      rr?.status === 'fulfilled'
-        ? rr.value
-        : {
-            spotId: dest.id,
-            name: dest.name,
-            corridor: dest.corridor,
-            durationMin: dest.baseMin,
-            trafficDelayMin: null,
-            distanceMi: dest.baseMi,
-            source: 'Baseline Estimate',
-            isLiveTraffic: false,
-            coords: [
-              [KIRKLAND.lon, KIRKLAND.lat],
-              [dest.lon, dest.lat],
-            ],
-            googleMapsUrl: `https://www.google.com/maps/dir/?api=1&origin=${KIRKLAND.lat},${KIRKLAND.lon}&destination=${dest.lat},${dest.lon}&travelmode=driving`,
-          };
-  }
+    const routes = {};
+    for (let i = 0; i < DESTINATIONS.length; i++) {
+      const dest = DESTINATIONS[i];
+      const rr = routeResults[i];
+      routes[dest.id] =
+        rr?.status === 'fulfilled'
+          ? rr.value
+          : {
+              spotId: dest.id,
+              name: dest.name,
+              corridor: dest.corridor,
+              durationMin: dest.baseMin,
+              trafficDelayMin: null,
+              distanceMi: dest.baseMi,
+              source: 'Baseline Estimate',
+              isLiveTraffic: false,
+              coords: [
+                [KIRKLAND.lon, KIRKLAND.lat],
+                [dest.lon, dest.lat],
+              ],
+              googleMapsUrl: `https://www.google.com/maps/dir/?api=1&origin=${KIRKLAND.lat},${KIRKLAND.lon}&destination=${dest.lat},${dest.lon}&travelmode=driving`,
+            };
+    }
 
-  return jsonResponse(
-    {
-      fetchedAtIso: new Date().toISOString(),
-      origin: KIRKLAND,
-      liveTrafficEnabled: Boolean(tomtomKey),
-      passes,
-      roadAlerts,
-      cams,
-      weatherStations,
-      routes,
-      errors,
-    },
-    { cacheSeconds: 180 }
-  );
+    return jsonResponse(
+      {
+        fetchedAtIso: new Date().toISOString(),
+        origin: KIRKLAND,
+        liveTrafficEnabled: Boolean(tomtomKey),
+        passes,
+        roadAlerts,
+        cams,
+        weatherStations,
+        routes,
+        errors,
+      },
+      { cacheSeconds: 180 }
+    );
+  });
 }

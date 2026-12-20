@@ -554,12 +554,23 @@ export function classifyPrecipHour({ snowfallIn = 0, rainIn = 0, precipIn = 0, t
 /**
  * Evaluate XC grooming report text & trail statuses (Cabin Creek / Crystal Springs / Hyak).
  */
-export function evaluateXcGrooming(reportText = '', trails = [], weather = {}) {
+export function evaluateXcGrooming(reportText = '', trails = [], weather = {}, opts = {}) {
   const txt = String(reportText || '').toLowerCase();
   const groomedCount = (trails || []).filter((t) => t.status && t.status.trim().length > 0).length;
+  const hasReport = opts.hasReport !== undefined ? Boolean(opts.hasReport) : Boolean(txt.trim() || groomedCount > 0);
   const snow24 = Number(weather.snow24In) || 0;
   const rain24 = Number(weather.rain24In) || 0;
   const tempF = weather.tempF != null ? Number(weather.tempF) : null;
+
+  if (!hasReport) {
+    return {
+      verdict: 'Check Kongsbergers',
+      tier: 'unknown',
+      discipline: null,
+      summary: 'Live grooming report temporarily unavailable — tap Kongsbergers link before departing.',
+      groomedCount: 0,
+    };
+  }
 
   const hasIce = /\b(ice|icy|glazed|frozen solid|sheet of ice|refreeze|boiler\s*plate)\b/.test(txt);
   const hasWashedOut = /\b(washed out|pouring rain|heavy rain|standing water|bare spots|flooded|mud)\b/.test(txt);
@@ -1207,6 +1218,37 @@ export function fmtElev(ft, unitSystem = 'imperial') {
   const v = Number(ft);
   if (unitSystem === 'metric') return `${Math.round(v * 0.3048).toLocaleString()} m`;
   return `${Math.round(v).toLocaleString()} ft`;
+}
+
+export const CLIENT_CACHE_TTL_MS = 30 * 60 * 1000; // Strictly 30-minute SWR client cache ceiling
+export const CLIENT_CACHE_VERSION = 1;
+
+/**
+ * Validate a persisted client localStorage cache payload.
+ * Returns valid cached data only when age <= 30m; strictly flags expired entries for purge.
+ */
+export function readValidClientCache(raw, nowMs = Date.now()) {
+  if (!raw) return { valid: false, expired: false, data: null };
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!parsed || parsed.version !== CLIENT_CACHE_VERSION || typeof parsed.savedAtMs !== 'number' || !parsed.data) {
+      return { valid: false, expired: true, data: null };
+    }
+    const ageMs = nowMs - parsed.savedAtMs;
+    if (ageMs < 0 || ageMs > CLIENT_CACHE_TTL_MS) {
+      return { valid: false, expired: true, data: null, ageMs };
+    }
+    return {
+      valid: true,
+      expired: false,
+      data: parsed.data,
+      savedAtMs: parsed.savedAtMs,
+      ageMs,
+      ageMin: Math.max(0, Math.round(ageMs / 60000)),
+    };
+  } catch {
+    return { valid: false, expired: true, data: null };
+  }
 }
 
 export function fmtWind(mph, unitSystem = 'imperial') {

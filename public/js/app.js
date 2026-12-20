@@ -16,6 +16,8 @@ import {
   formatFreshness,
   cacheBustUrl,
   classifyPrecipHour,
+  readValidClientCache,
+  CLIENT_CACHE_VERSION,
   fmtSnow,
   fmtDepth,
   fmtTemp,
@@ -30,13 +32,21 @@ import {
   renderHistoryCharts,
   renderDriveRouteMap,
 } from './charts.js';
-import { DEMO_SCENARIOS, getDemoBundle } from './demo-data.js';
 
 const CAM_STALE_MS = 5 * 60 * 1000; // Strictly > 5 minutes -> red stale badge
 const CAM_AUTO_REFRESH_MS = 2 * 60 * 1000;
+const CACHE_STORAGE_KEY = 'pnw_snow_cache_v1';
 
 const urlParams = new URLSearchParams(window.location.search);
 const isDemo = urlParams.get('demo') === '1';
+let demoModuleCache = null;
+
+async function getDemoModule() {
+  if (!demoModuleCache) {
+    demoModuleCache = await import('./demo-data.js');
+  }
+  return demoModuleCache;
+}
 
 const state = {
   tab: 'now',
@@ -57,6 +67,9 @@ const state = {
   triggerBusy: false,
   triggerFeedback: null,
   nowMs: Date.now(),
+  camCacheBust: Date.now(),
+  cacheStatusText: null,
+  refreshingLive: false,
   data: {
     resorts: null,
     forecastAll: null,
@@ -65,6 +78,9 @@ const state = {
     intel: null,
   },
 };
+
+// Keep live video embed elements stable across progressive Now-tab re-renders (zero iframe reloads!)
+const liveFeaturedCamNodes = new Map();
 
 // Double-buffered webcam image cache keyed by cam.id
 const camImageCache = new Map();
@@ -130,7 +146,7 @@ function getFeaturedCams() {
   return [snoq, stev].filter(Boolean);
 }
 
-function loadCamImage(cam, { force = false } = {}) {
+function loadCamImage(cam, { force = false, stamp = state.camCacheBust } = {}) {
   if (!cam || cam.kind !== 'image' || !cam.imageUrl) return;
   let entry = camImageCache.get(cam.id);
   if (!entry) {
@@ -140,16 +156,19 @@ function loadCamImage(cam, { force = false } = {}) {
       loading: false,
       failed: false,
       hasLoadedOnce: false,
+      lastRequestedStamp: null,
     };
     camImageCache.set(cam.id, entry);
   }
+  if (!force && entry.lastRequestedStamp === stamp) return;
   if (entry.loading && !force) return;
   if (entry.hasLoadedOnce && !force && entry.fetchedAtMs && Date.now() - entry.fetchedAtMs < 60_000) {
+    entry.lastRequestedStamp = stamp;
     return;
   }
 
   entry.loading = true;
-  const stamp = Date.now();
+  entry.lastRequestedStamp = stamp;
   const primaryUrl = cacheBustUrl(cam.imageUrl, stamp);
 
   const tryUrl = (url, allowFallback) => {
@@ -249,7 +268,12 @@ function buildSpotSnapshot(spot) {
         : spot.id === 'crystal_springs'
           ? grooming?.erlingStordahlTrails || []
           : [];
-    xcGrooming = evaluateXcGrooming(latestReport, trails, { snow24In, rain24In, tempF });
+    xcGrooming = evaluateXcGrooming(
+      latestReport,
+      trails,
+      { snow24In, rain24In, tempF },
+      { hasReport: Boolean(latestReport.trim() || trails.some((t) => t.status && t.status.trim())) }
+    );
   }
 
   const pick = recommendDiscipline(
@@ -453,7 +477,7 @@ function renderNowTab() {
       </div>
 
       <div class="freshness-bar ${freshness.isStale ? 'stale' : ''}">
-        <span>Observed ${esc(freshness.ageText)} · ${esc(freshness.validityText)}</span>
+        <span>Observed ${esc(freshness.ageText)} · ${esc(freshness.validityText)}${state.cacheStatusText ? ` · <strong>${esc(state.cacheStatusText)}</strong>` : ''}</span>
         <span>Next 12h snow: <strong>${esc(fmtSnow(selected.next12hSnow, state.unitSystem))}</strong> · Freezing: <strong>${esc(fmtElev(selected.freezingLevelFt, state.unitSystem))}</strong> · <a href="#tab-plan" data-jump-tab="plan">7-Day Plan →</a></span>
       </div>
 
@@ -527,13 +551,11 @@ function renderNowTab() {
       <div class="card-header">
         <div>
           <h2 class="card-title">Featured Live Webcams</h2>
-          <p class="card-sub">Snoqualmie &amp; Stevens Pass at a glance · Tap to expand or see all highway &amp; summit cams</p>
+          <p class="card-sub">Snoqualmie &amp; Stevens Pass live 24/7 streams · Tap Expand for fullscreen or see all cams</p>
         </div>
         <button class="btn-secondary" type="button" data-jump-tab="cams">All Cams (${getAllCams().length}) →</button>
       </div>
-      <div class="grid-2">
-        ${featuredCams.length ? featuredCams.map(renderCamCardMarkup).join('') : '<div class="empty-note">Loading featured cams…</div>'}
-      </div>
+      <div id="now-featured-cams-grid" class="grid-2"></div>
     </div>
 
     <!-- Cascades Corridor Map -->
@@ -563,7 +585,7 @@ function renderNowTab() {
             <p class="card-sub">Official morning write-ups + quick links</p>
           </div>
         </div>
-        <div style="margin-bottom:10px">
+        <div style="margin-bottom:12px">
           <div class="chip-row" style="justify-content:space-between;margin-bottom:4px">
             <strong>Summit at Snoqualmie</strong>
             <div class="chip-row">
@@ -571,17 +593,38 @@ function renderNowTab() {
               <a class="small" href="${esc(SPOT_MAP.snoqualmie.links.hours)}" target="_blank" rel="noopener noreferrer">Hours ↗</a>
             </div>
           </div>
-          <div class="prose-box">${esc(snoqSnap.resort?.dailyReport?.text || 'Check official Summit at Snoqualmie Mountain Report.')}</div>
+          <div class="prose-box" data-blog="snoqualmie">${esc(snoqSnap.resort?.dailyReport?.text || 'Check official Summit at Snoqualmie Mountain Report.')}</div>
+          ${
+            snoqSnap.resort?.dailyReport?.olderEntries?.length
+              ? `<details style="margin-top:6px"><summary class="small muted" style="cursor:pointer;font-weight:700">Earlier Summit report (${snoqSnap.resort.dailyReport.olderEntries.length})</summary>
+                  ${snoqSnap.resort.dailyReport.olderEntries
+                    .map((txt) => `<div class="prose-box" style="margin-top:6px">${esc(txt)}</div>`)
+                    .join('')}
+                </details>`
+              : ''
+          }
         </div>
         <div>
           <div class="chip-row" style="justify-content:space-between;margin-bottom:4px">
-            <strong>Stevens Pass</strong>
+            <strong>Stevens Pass${stevensSnap.resort?.dailyReport?.title && stevensSnap.resort.dailyReport.title !== 'Stevens Pass Mountain & Weather Report' ? ` · ${esc(stevensSnap.resort.dailyReport.title)}` : ''}</strong>
             <div class="chip-row">
-              <a class="small" href="${esc(SPOT_MAP.stevens.links.weather)}" target="_blank" rel="noopener noreferrer">Weather Blog ↗</a>
-              <a class="small" href="${esc(SPOT_MAP.stevens.links.lifts)}" target="_blank" rel="noopener noreferrer">Lifts/Terrain ↗</a>
+              <a class="small" href="${esc(stevensSnap.resort?.dailyReport?.url || 'https://blog.stevenspass.com/')}" target="_blank" rel="noopener noreferrer">Official Blog ↗</a>
+              <a class="small" href="${esc(SPOT_MAP.stevens.links.weather)}" target="_blank" rel="noopener noreferrer">Weather ↗</a>
+              <a class="small" href="${esc(SPOT_MAP.stevens.links.lifts)}" target="_blank" rel="noopener noreferrer">Lifts ↗</a>
             </div>
           </div>
-          <div class="prose-box">${esc(stevensSnap.resort?.dailyReport?.text || 'Check official Stevens Pass Weather Report.')}</div>
+          <div class="prose-box" data-blog="stevens">${esc(stevensSnap.resort?.dailyReport?.text || 'Check official Stevens Pass Blog & Weather Report.')}</div>
+          ${
+            stevensSnap.resort?.dailyReport?.olderEntries?.length
+              ? `<details style="margin-top:6px"><summary class="small muted" style="cursor:pointer;font-weight:700">Earlier Stevens blog posts (${stevensSnap.resort.dailyReport.olderEntries.length})</summary>
+                  ${stevensSnap.resort.dailyReport.olderEntries
+                    .map(
+                      (e) => `<div class="prose-box" style="margin-top:6px"><strong>${esc(e.title)}</strong> <a class="small" href="${esc(e.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>\n${esc(e.text)}</div>`
+                    )
+                    .join('')}
+                </details>`
+              : ''
+          }
         </div>
       </div>
 
@@ -705,6 +748,25 @@ function renderNowTab() {
     </div>
   `;
 
+  // Mount or preserve existing Featured Live Webcam DOM nodes so progressive refreshes never reload iframes
+  const featWrap = document.getElementById('now-featured-cams-grid');
+  if (featWrap) {
+    if (!featuredCams.length) {
+      featWrap.innerHTML = '<div class="empty-note">Loading featured cams…</div>';
+    } else {
+      for (const cam of featuredCams) {
+        const key = `${cam.id}|${cam.kind}|${cam.embedUrl || cam.imageUrl || ''}`;
+        let node = liveFeaturedCamNodes.get(key);
+        if (!node) {
+          const tmp = document.createElement('div');
+          tmp.innerHTML = renderCamCardMarkup(cam);
+          node = tmp.firstElementChild;
+          if (node) liveFeaturedCamNodes.set(key, node);
+        }
+        if (node) featWrap.appendChild(node);
+      }
+    }
+  }
   featuredCams.forEach((c) => loadCamImage(c));
 }
 
@@ -1450,7 +1512,7 @@ function renderAllTabs() {
   renderDriveTab();
 }
 
-function renderDemoBanner() {
+function renderDemoBanner(scenarios = []) {
   const banner = document.getElementById('demo-banner');
   const wrap = document.getElementById('demo-scenario-chips');
   if (!banner || !wrap) return;
@@ -1459,9 +1521,48 @@ function renderDemoBanner() {
     return;
   }
   banner.hidden = false;
-  wrap.innerHTML = DEMO_SCENARIOS.map(
-    (sc) => `<button class="chip-btn ${state.demoScenario === sc.id ? 'active' : ''}" data-demo-scenario="${esc(sc.id)}" type="button">${esc(sc.label)}</button>`
-  ).join('');
+  wrap.innerHTML = scenarios
+    .map(
+      (sc) => `<button class="chip-btn ${state.demoScenario === sc.id ? 'active' : ''}" data-demo-scenario="${esc(sc.id)}" type="button">${esc(sc.label)}</button>`
+    )
+    .join('');
+}
+
+function saveClientCache() {
+  if (isDemo) return;
+  try {
+    localStorage.setItem(
+      CACHE_STORAGE_KEY,
+      JSON.stringify({
+        version: CLIENT_CACHE_VERSION,
+        savedAtMs: Date.now(),
+        data: state.data,
+      })
+    );
+  } catch {}
+}
+
+function hydrateFromClientCache() {
+  if (isDemo) return false;
+  let raw = null;
+  try {
+    raw = localStorage.getItem(CACHE_STORAGE_KEY);
+  } catch {
+    return false;
+  }
+  const res = readValidClientCache(raw, Date.now());
+  if (!res.valid) {
+    if (res.expired) {
+      try {
+        localStorage.removeItem(CACHE_STORAGE_KEY);
+      } catch {}
+    }
+    return false;
+  }
+  state.data = { ...state.data, ...res.data };
+  state.cacheStatusText = `Cached (${res.ageMin < 1 ? '<1m' : `${res.ageMin}m`} ago) · Updating…`;
+  renderCurrentTab();
+  return true;
 }
 
 async function fetchJsonSafe(url) {
@@ -1470,10 +1571,22 @@ async function fetchJsonSafe(url) {
   return res.json();
 }
 
+function shouldRenderForEndpoint(key) {
+  if (state.tab === 'now') return true;
+  if (state.tab === 'cams') return key === 'resorts' || key === 'drive';
+  if (state.tab === 'history') return key === 'history';
+  if (state.tab === 'plan') return key === 'forecastAll';
+  if (state.tab === 'drive') return key === 'drive' || key === 'resorts' || key === 'forecastAll';
+  return false;
+}
+
 async function loadAllData() {
+  state.camCacheBust = Date.now();
   if (isDemo) {
-    const bundle = getDemoBundle(state.demoScenario);
+    const mod = await getDemoModule();
+    const bundle = mod.getDemoBundle(state.demoScenario);
     state.nowMs = Date.parse(bundle.nowIso);
+    state.cacheStatusText = null;
     state.data = {
       resorts: bundle.resorts,
       forecastAll: bundle.forecastAll,
@@ -1481,29 +1594,48 @@ async function loadAllData() {
       drive: bundle.drive,
       intel: bundle.intel,
     };
-    // Clear cached SVG demo images when switching demo scenarios so they refresh cleanly
     camImageCache.clear();
-    renderDemoBanner();
-    renderAllTabs();
+    liveFeaturedCamNodes.clear();
+    renderDemoBanner(mod.DEMO_SCENARIOS);
+    renderCurrentTab();
     return;
   }
 
   state.nowMs = Date.now();
-  const [resorts, forecastAll, history, drive, intel] = await Promise.allSettled([
-    fetchJsonSafe('/api/resorts'),
-    fetchJsonSafe('/api/forecast?mode=all'),
-    fetchJsonSafe('/api/history'),
-    fetchJsonSafe('/api/drive'),
-    fetchJsonSafe('/api/intel'),
-  ]);
+  state.refreshingLive = true;
+  const endpoints = [
+    ['resorts', '/api/resorts'],
+    ['forecastAll', '/api/forecast?mode=all'],
+    ['history', '/api/history'],
+    ['drive', '/api/drive'],
+    ['intel', '/api/intel'],
+  ];
 
-  if (resorts.status === 'fulfilled') state.data.resorts = resorts.value;
-  if (forecastAll.status === 'fulfilled') state.data.forecastAll = forecastAll.value;
-  if (history.status === 'fulfilled') state.data.history = history.value;
-  if (drive.status === 'fulfilled') state.data.drive = drive.value;
-  if (intel.status === 'fulfilled') state.data.intel = intel.value;
-
-  renderAllTabs();
+  let remaining = endpoints.length;
+  await Promise.allSettled(
+    endpoints.map(async ([key, url]) => {
+      try {
+        const payload = await fetchJsonSafe(url);
+        state.data[key] = payload;
+        remaining -= 1;
+        if (remaining === 0) {
+          state.cacheStatusText = null;
+          state.refreshingLive = false;
+        }
+        saveClientCache();
+        if (shouldRenderForEndpoint(key)) {
+          renderCurrentTab();
+        }
+      } catch {
+        remaining -= 1;
+        if (remaining === 0) {
+          state.cacheStatusText = null;
+          state.refreshingLive = false;
+          renderCurrentTab();
+        }
+      }
+    })
+  );
 }
 
 async function handleTriggerIntel() {
@@ -1561,7 +1693,7 @@ function bindEvents() {
       state.unitSystem = unitBtn.dataset.unit;
       localStorage.setItem('pnw_snow_unit', state.unitSystem);
       applyThemeAndUnits();
-      renderAllTabs();
+      renderCurrentTab();
       return;
     }
     if (e.target.closest('#theme-toggle')) {
@@ -1612,13 +1744,15 @@ function bindEvents() {
       return;
     }
     if (e.target.closest('#btn-cams-refresh')) {
-      getAllCams().forEach((c) => loadCamImage(c, { force: true }));
+      const freshStamp = Date.now();
+      state.camCacheBust = freshStamp;
+      getAllCams().forEach((c) => loadCamImage(c, { force: true, stamp: freshStamp }));
       return;
     }
     const refreshOneCam = e.target.closest('[data-refresh-cam]');
     if (refreshOneCam) {
       const cam = getAllCams().find((c) => c.id === refreshOneCam.dataset.refreshCam);
-      if (cam) loadCamImage(cam, { force: true });
+      if (cam) loadCamImage(cam, { force: true, stamp: Date.now() });
       return;
     }
     const openLb = e.target.closest('[data-open-lightbox]');
@@ -1734,10 +1868,13 @@ function bindEvents() {
 // Init
 applyThemeAndUnits();
 bindEvents();
+hydrateFromClientCache();
 loadAllData();
 setInterval(tickCamStaleBadges, 15_000);
 setInterval(() => {
-  if (state.camAutoRefresh && !isDemo) {
-    getAllCams().forEach((c) => loadCamImage(c, { force: true }));
+  if (state.camAutoRefresh && !isDemo && (state.tab === 'cams' || state.tab === 'drive')) {
+    const freshStamp = Date.now();
+    state.camCacheBust = freshStamp;
+    getAllCams().forEach((c) => loadCamImage(c, { force: true, stamp: freshStamp }));
   }
 }, CAM_AUTO_REFRESH_MS);

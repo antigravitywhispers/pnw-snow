@@ -7,6 +7,7 @@ const ALLOWED_HOSTS = new Set([
   'www.kongsbergers.org',
   'cdn.stevenspass.com',
   'webcams.stevenspass.com',
+  'player.brownrice.com',
 ]);
 
 export function isAllowedCamUrl(rawUrl) {
@@ -43,13 +44,20 @@ export async function onRequestGet({ request }) {
     if (!contentType.toLowerCase().startsWith('image/')) {
       return new Response('Upstream response is not an image', { status: 502 });
     }
+    const headers = {
+      'content-type': contentType,
+      'cache-control': 'no-store',
+      'access-control-allow-origin': '*',
+      'access-control-expose-headers': 'x-cam-last-modified',
+    };
+    const lastMod = upstream.headers.get('last-modified');
+    if (lastMod) {
+      headers['last-modified'] = lastMod;
+      headers['x-cam-last-modified'] = lastMod;
+    }
     return new Response(upstream.body, {
       status: 200,
-      headers: {
-        'content-type': contentType,
-        'cache-control': 'no-store',
-        'access-control-allow-origin': '*',
-      },
+      headers,
     });
   } catch {
     return new Response('Webcam fetch timed out', { status: 504 });

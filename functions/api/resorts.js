@@ -1,6 +1,7 @@
 import {
   fetchWithTimeout,
   jsonResponse,
+  withEdgeCache,
   parsePacificWallClockToIso,
   htmlToCleanText,
   decodeHtmlEntities,
@@ -9,6 +10,86 @@ import {
 
 const BROWSER_UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+// Official live 24/7 Stevens Pass Brownrice streams (from stevenspass.com/mountain-cams.aspx)
+export const STEVENS_LIVE_CAMS = [
+  {
+    id: 'stevens-bri-courtyard',
+    spotId: 'stevens',
+    title: 'Stevens Pass · Courtyard Base',
+    kind: 'embed',
+    embedUrl: 'https://player.brownrice.com/embed/stevenspasscourtyard',
+    sourceUrl: 'https://www.stevenspass.com/the-mountain/mountain-conditions/mountain-cams.aspx',
+    featuredGroup: 'stevens',
+  },
+  {
+    id: 'stevens-bri-snowstake',
+    spotId: 'stevens',
+    title: 'Stevens Pass · Snow Stake',
+    kind: 'embed',
+    embedUrl: 'https://player.brownrice.com/embed/stevenspasssnowstake',
+    sourceUrl: 'https://www.stevenspass.com/the-mountain/mountain-conditions/mountain-cams.aspx',
+    featuredGroup: null,
+  },
+  {
+    id: 'stevens-bri-skyline',
+    spotId: 'stevens',
+    title: 'Stevens Pass · Skyline Express',
+    kind: 'embed',
+    embedUrl: 'https://player.brownrice.com/embed/stevenspassskyline',
+    sourceUrl: 'https://www.stevenspass.com/the-mountain/mountain-conditions/mountain-cams.aspx',
+    featuredGroup: null,
+  },
+  {
+    id: 'stevens-bri-jupiter',
+    spotId: 'stevens',
+    title: 'Stevens Pass · Jupiter (Backside)',
+    kind: 'embed',
+    embedUrl: 'https://player.brownrice.com/embed/stevenspassjupiter',
+    sourceUrl: 'https://www.stevenspass.com/the-mountain/mountain-conditions/mountain-cams.aspx',
+    featuredGroup: null,
+  },
+  {
+    id: 'stevens-bri-school',
+    spotId: 'stevens',
+    title: 'Stevens Pass · Ski & Snowboard School',
+    kind: 'embed',
+    embedUrl: 'https://player.brownrice.com/embed/stevenspassschool',
+    sourceUrl: 'https://www.stevenspass.com/the-mountain/mountain-conditions/mountain-cams.aspx',
+    featuredGroup: null,
+  },
+];
+
+// Official live 24/7 Summit at Snoqualmie CamStreamer video embeds (avoids 644 KB HTML scrape on every cold start)
+export const SNOQUALMIE_LIVE_CAMS = [
+  {
+    id: 'snoq-stream-1',
+    spotId: 'snoqualmie',
+    title: 'Snoqualmie · Silver Fir Base',
+    kind: 'embed',
+    embedUrl: 'https://camstreamer.com/embed/QOEw0n5iYoDuo29nGI2ROCZhB3nwB2KSF5jEPy99?enablejsapi=1&rel=0&modestbranding=1&playsinline=1',
+    sourceUrl: 'https://www.summitatsnoqualmie.com/mountain-report#webcams',
+    featuredGroup: 'snoqualmie',
+  },
+  {
+    id: 'snoq-stream-2',
+    spotId: 'snoqualmie',
+    title: 'Snoqualmie · Summit Central Top',
+    kind: 'embed',
+    embedUrl: 'https://camstreamer.com/embed/QmtJtO3Wu8E9ENHmhB7piw3WgETrtRAW18bz69ib?enablejsapi=1&rel=0&modestbranding=1&playsinline=1',
+    sourceUrl: 'https://www.summitatsnoqualmie.com/mountain-report#webcams',
+    featuredGroup: null,
+  },
+  {
+    id: 'snoq-stream-3',
+    spotId: 'snoqualmie',
+    title: 'Snoqualmie · Summit West Base',
+    kind: 'embed',
+    embedUrl: 'https://camstreamer.com/embed/PZyoJBnQWsgYwwHoRAmjihHkxPi4lD8yZSOFkJZk?enablejsapi=1&rel=0&modestbranding=1&playsinline=1',
+    sourceUrl: 'https://www.summitatsnoqualmie.com/mountain-report#webcams',
+    featuredGroup: null,
+  },
+];
 
 export function parseSnoqualmieReportPal(data) {
   if (!data || typeof data !== 'object') return null;
@@ -75,11 +156,11 @@ export function parseSnoqualmieReportPal(data) {
   }
 
   const rawComments = data?.comments?.comment || [];
-  const dailyReportText = rawComments
+  const entries = rawComments
     .map((c) => htmlToCleanText(c?.text || ''))
-    .filter(Boolean)
-    .join('\n\n')
-    .slice(0, 2400);
+    .filter(Boolean);
+  const dailyReportText = entries[0] || '';
+  const olderEntries = entries.slice(1, 4);
 
   const wide = data?.currentConditions?.resortwide || {};
   return {
@@ -111,6 +192,8 @@ export function parseSnoqualmieReportPal(data) {
       title: 'Summit at Snoqualmie Mountain Report',
       updatedIso: data.commentsUpdated || data.updated || null,
       text: dailyReportText,
+      entries,
+      olderEntries,
       url: 'https://www.summitatsnoqualmie.com/mountain-report',
     },
     source: 'Summit at Snoqualmie ReportPal',
@@ -233,6 +316,19 @@ export function parseStevensOnTheSnow(skireportHtml = '', webcamsHtml = '') {
   };
 }
 
+export function parseStevensBlogPosts(posts = []) {
+  if (!Array.isArray(posts)) return [];
+  return posts
+    .map((p) => {
+      const title = decodeHtmlEntities(htmlToCleanText(p?.title?.rendered || '')).trim();
+      const text = htmlToCleanText(p?.content?.rendered || '').trim();
+      const dateIso = p?.date_gmt ? `${String(p.date_gmt).replace(/Z?$/, 'Z')}` : null;
+      const url = typeof p?.link === 'string' ? p.link : 'https://blog.stevenspass.com/';
+      return { title, text, dateIso, url };
+    })
+    .filter((e) => e.title || e.text);
+}
+
 export function parseKongsbergersGrooming(html = '') {
   const out = {
     updatedLabel: null,
@@ -275,7 +371,12 @@ export function parseKongsbergersGrooming(html = '') {
   let m;
   while ((m = entryRe.exec(reportsChunk)) !== null && out.reports.length < 5) {
     const tsLabel = htmlToCleanText(m[1]).trim();
-    const body = htmlToCleanText(m[2]).replace(/\s*\n\s*/g, ' ').trim();
+    const body = htmlToCleanText(m[2])
+      .replace(/\s*\n\s*/g, ' ')
+      .replace(/(?:\s*\|\s*)+$/g, '')
+      .replace(/\s*\|\s*/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
     if (!tsLabel && !body) continue;
     // Parse e.g. "Saturday, Dec 19, 2026 4:36 am PST"
     const cleanDate = tsLabel
@@ -333,130 +434,173 @@ export function parseNwsAlerts(geojson) {
   }));
 }
 
-export async function onRequestGet() {
-  const [
-    snoqReportRes,
-    snoqPageRes,
-    stevensReportRes,
-    stevensCamsRes,
-    kongsRes,
-    nwacRes,
-    nwsStevensRes,
-    nwsSnoqRes,
-  ] = await Promise.allSettled([
-    fetchWithTimeout('https://www.summitatsnoqualmie.com/api/reportpal?resortName=ss&useReportPal=true', {
-      headers: { 'user-agent': BROWSER_UA },
-    }),
-    fetchWithTimeout('https://www.summitatsnoqualmie.com/mountain-report', {
-      headers: { 'user-agent': BROWSER_UA },
-    }),
-    fetchWithTimeout('https://www.onthesnow.com/washington/stevens-pass-resort/skireport', {
-      headers: { 'user-agent': BROWSER_UA },
-    }),
-    fetchWithTimeout('https://www.onthesnow.com/washington/stevens-pass-resort/webcams', {
-      headers: { 'user-agent': BROWSER_UA },
-    }),
-    fetchWithTimeout('https://www.kongsbergers.org/GroomingReport.html', {
-      headers: { 'user-agent': BROWSER_UA },
-    }),
-    fetchWithTimeout('https://api.avalanche.org/v2/public/products/map-layer?center_id=NWAC', {
-      headers: { 'user-agent': BROWSER_UA },
-    }),
-    fetchWithTimeout('https://api.weather.gov/alerts/active?point=47.7448,-121.0890', {
-      headers: { accept: 'application/geo+json', 'user-agent': '(pnw-snow-hub, antigravitywhispers@gmail.com)' },
-    }),
-    fetchWithTimeout('https://api.weather.gov/alerts/active?point=47.4204,-121.4138', {
-      headers: { accept: 'application/geo+json', 'user-agent': '(pnw-snow-hub, antigravitywhispers@gmail.com)' },
-    }),
-  ]);
+export async function onRequestGet({ request, waitUntil }) {
+  return withEdgeCache(
+    request,
+    waitUntil,
+    'https://cache.pnw-snow.internal/api/resorts/v2',
+    180,
+    async () => {
+      const [
+        snoqReportRes,
+        stevensReportRes,
+        stevensBlogRes,
+        kongsRes,
+        nwacRes,
+        nwsStevensRes,
+        nwsSnoqRes,
+      ] = await Promise.allSettled([
+        fetchWithTimeout('https://www.summitatsnoqualmie.com/api/reportpal?resortName=ss&useReportPal=true', {
+          headers: { 'user-agent': BROWSER_UA },
+        }),
+        fetchWithTimeout('https://www.onthesnow.com/washington/stevens-pass-resort/skireport', {
+          headers: { 'user-agent': BROWSER_UA },
+        }),
+        fetchWithTimeout('https://blog.stevenspass.com/wp-json/wp/v2/posts?per_page=3', {
+          headers: { 'user-agent': BROWSER_UA },
+        }),
+        fetchWithTimeout('https://www.kongsbergers.org/GroomingReport.html', {
+          headers: { 'user-agent': BROWSER_UA },
+        }, 12000),
+        fetchWithTimeout('https://api.avalanche.org/v2/public/products/map-layer?center_id=NWAC', {
+          headers: { 'user-agent': BROWSER_UA },
+        }),
+        fetchWithTimeout('https://api.weather.gov/alerts/active?point=47.7448,-121.0890', {
+          headers: { accept: 'application/geo+json', 'user-agent': '(pnw-snow-hub, antigravitywhispers@gmail.com)' },
+        }),
+        fetchWithTimeout('https://api.weather.gov/alerts/active?point=47.4204,-121.4138', {
+          headers: { accept: 'application/geo+json', 'user-agent': '(pnw-snow-hub, antigravitywhispers@gmail.com)' },
+        }),
+      ]);
 
-  const errors = [];
-  let snoqualmie = null;
-  if (snoqReportRes.status === 'fulfilled' && snoqReportRes.value.ok) {
-    try {
-      snoqualmie = parseSnoqualmieReportPal(await snoqReportRes.value.json());
-    } catch (e) {
-      errors.push(`snoqualmie: ${e.message}`);
+      const errors = [];
+      let snoqualmie = null;
+      if (snoqReportRes.status === 'fulfilled' && snoqReportRes.value.ok) {
+        try {
+          snoqualmie = parseSnoqualmieReportPal(await snoqReportRes.value.json());
+        } catch (e) {
+          errors.push(`snoqualmie: ${e.message}`);
+        }
+      } else {
+        errors.push('snoqualmie: upstream unavailable');
+      }
+
+      let stevensBlogEntries = [];
+      if (stevensBlogRes.status === 'fulfilled' && stevensBlogRes.value.ok) {
+        try {
+          stevensBlogEntries = parseStevensBlogPosts(await stevensBlogRes.value.json());
+        } catch (e) {
+          errors.push(`stevens-blog: ${e.message}`);
+        }
+      }
+
+      let stevens = null;
+      try {
+        const repHtml =
+          stevensReportRes.status === 'fulfilled' && stevensReportRes.value.ok
+            ? await stevensReportRes.value.text()
+            : '';
+        const parsed = parseStevensOnTheSnow(repHtml, '');
+        stevens = parsed.resort;
+        if (stevens && stevensBlogEntries.length > 0) {
+          const latest = stevensBlogEntries[0];
+          stevens.dailyReport = {
+            title: latest.title || 'Stevens Pass Pure PNW Blog',
+            updatedIso: latest.dateIso || stevens.updatedIso,
+            text: latest.text,
+            entries: stevensBlogEntries,
+            olderEntries: stevensBlogEntries.slice(1),
+            url: latest.url || 'https://blog.stevenspass.com/',
+          };
+        } else if (stevens) {
+          stevens.dailyReport.text =
+            stevens.liftsOpen != null
+              ? `Live status: ${stevens.liftsOpen}/${stevens.liftsTotal} lifts open, ${stevens.runsOpen}/${stevens.runsTotal} runs open (${stevens.runsTotal ? Math.round((stevens.runsOpen / stevens.runsTotal) * 100) : '—'}%). 24h snow: ${stevens.snow24In ?? '—'}", mid-mountain depth: ${stevens.baseDepthIn ?? '—'}".`
+              : 'Check Stevens Pass Weather & Blog links above for the latest mountain update.';
+        }
+      } catch (e) {
+        errors.push(`stevens: ${e.message}`);
+      }
+
+      const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+      const kongsBackupKey = new Request('https://cache.pnw-snow.internal/kongsbergers-last-good/v1');
+      let grooming = null;
+      let kongsHtml = null;
+      if (kongsRes.status === 'fulfilled' && kongsRes.value.ok) {
+        kongsHtml = await kongsRes.value.text();
+      } else {
+        // One quick retry if Kongsbergers had a transient blip
+        try {
+          const retry = await fetchWithTimeout('https://www.kongsbergers.org/GroomingReport.html', {
+            headers: { 'user-agent': BROWSER_UA },
+          }, 8000);
+          if (retry.ok) kongsHtml = await retry.text();
+        } catch {}
+      }
+      if (kongsHtml) {
+        try {
+          grooming = parseKongsbergersGrooming(kongsHtml);
+          if (edgeCache && grooming?.reports?.length) {
+            const p = edgeCache.put(
+              kongsBackupKey,
+              new Response(JSON.stringify(grooming), {
+                headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=86400' },
+              })
+            ).catch(() => {});
+            if (typeof waitUntil === 'function') waitUntil(p);
+          }
+        } catch (e) {
+          errors.push(`kongsbergers: ${e.message}`);
+        }
+      } else {
+        if (edgeCache) {
+          try {
+            const cached = await edgeCache.match(kongsBackupKey);
+            if (cached) grooming = await cached.json();
+          } catch {}
+        }
+        if (!grooming) errors.push('kongsbergers: upstream unavailable');
+      }
+
+      let nwac = {};
+      if (nwacRes.status === 'fulfilled' && nwacRes.value.ok) {
+        try {
+          nwac = parseNwacZones(await nwacRes.value.json());
+        } catch (e) {
+          errors.push(`nwac: ${e.message}`);
+        }
+      }
+
+      const alerts = { stevens: [], snoqualmie: [] };
+      if (nwsStevensRes.status === 'fulfilled' && nwsStevensRes.value.ok) {
+        try {
+          alerts.stevens = parseNwsAlerts(await nwsStevensRes.value.json());
+        } catch {}
+      }
+      if (nwsSnoqRes.status === 'fulfilled' && nwsSnoqRes.value.ok) {
+        try {
+          alerts.snoqualmie = parseNwsAlerts(await nwsSnoqRes.value.json());
+        } catch {}
+      }
+
+      return jsonResponse(
+        {
+          fetchedAtIso: new Date().toISOString(),
+          resorts: {
+            stevens,
+            snoqualmie,
+          },
+          grooming,
+          cams: {
+            stevens: STEVENS_LIVE_CAMS,
+            snoqualmie: SNOQUALMIE_LIVE_CAMS,
+          },
+          nwac,
+          alerts,
+          errors,
+        },
+        { cacheSeconds: 180 }
+      );
     }
-  } else {
-    errors.push('snoqualmie: upstream unavailable');
-  }
-
-  let snoqualmieCams = [];
-  if (snoqPageRes.status === 'fulfilled' && snoqPageRes.value.ok) {
-    try {
-      snoqualmieCams = parseSnoqualmieCamEmbeds(await snoqPageRes.value.text());
-    } catch (e) {
-      errors.push(`snoqualmie-cams: ${e.message}`);
-    }
-  }
-
-  let stevens = null;
-  let stevensCams = [];
-  try {
-    const repHtml =
-      stevensReportRes.status === 'fulfilled' && stevensReportRes.value.ok
-        ? await stevensReportRes.value.text()
-        : '';
-    const camHtml =
-      stevensCamsRes.status === 'fulfilled' && stevensCamsRes.value.ok
-        ? await stevensCamsRes.value.text()
-        : '';
-    const parsed = parseStevensOnTheSnow(repHtml, camHtml);
-    stevens = parsed.resort;
-    stevensCams = parsed.cams;
-  } catch (e) {
-    errors.push(`stevens: ${e.message}`);
-  }
-
-  let grooming = null;
-  if (kongsRes.status === 'fulfilled' && kongsRes.value.ok) {
-    try {
-      grooming = parseKongsbergersGrooming(await kongsRes.value.text());
-    } catch (e) {
-      errors.push(`kongsbergers: ${e.message}`);
-    }
-  } else {
-    errors.push('kongsbergers: upstream unavailable');
-  }
-
-  let nwac = {};
-  if (nwacRes.status === 'fulfilled' && nwacRes.value.ok) {
-    try {
-      nwac = parseNwacZones(await nwacRes.value.json());
-    } catch (e) {
-      errors.push(`nwac: ${e.message}`);
-    }
-  }
-
-  const alerts = { stevens: [], snoqualmie: [] };
-  if (nwsStevensRes.status === 'fulfilled' && nwsStevensRes.value.ok) {
-    try {
-      alerts.stevens = parseNwsAlerts(await nwsStevensRes.value.json());
-    } catch {}
-  }
-  if (nwsSnoqRes.status === 'fulfilled' && nwsSnoqRes.value.ok) {
-    try {
-      alerts.snoqualmie = parseNwsAlerts(await nwsSnoqRes.value.json());
-    } catch {}
-  }
-
-  return jsonResponse(
-    {
-      fetchedAtIso: new Date().toISOString(),
-      resorts: {
-        stevens,
-        snoqualmie,
-      },
-      grooming,
-      cams: {
-        stevens: stevensCams,
-        snoqualmie: snoqualmieCams,
-      },
-      nwac,
-      alerts,
-      errors,
-    },
-    { cacheSeconds: 180 }
   );
 }
