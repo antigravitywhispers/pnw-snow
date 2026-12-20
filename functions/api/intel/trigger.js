@@ -1,7 +1,14 @@
 import { jsonResponse } from '../_lib.js';
-import { readIntelState, summarizeStats, recordTriggerRequest } from '../_intel-store.js';
+import {
+  readIntelState,
+  summarizeStats,
+  buildModelsPayload,
+  recordTriggerRequest,
+  rollbackTriggerRequest,
+  INTEL_MODEL_MAP,
+} from '../_intel-store.js';
 
-// GET /api/intel/trigger — lightweight authenticated poll endpoint for the remote Antigravity automation.
+// GET /api/intel/trigger — lightweight authenticated poll endpoint for external Antigravity runs.
 export async function onRequestGet({ request, env }) {
   const expectedToken = env?.INTEL_UPLOAD_TOKEN;
   const auth = request.headers.get('authorization') || '';
@@ -9,7 +16,7 @@ export async function onRequestGet({ request, env }) {
     return jsonResponse({ error: 'Unauthorized' }, { status: 401, cacheSeconds: 0 });
   }
   const state = await readIntelState(env);
-  const summary = summarizeStats(state.stats, state.pending);
+  const summary = summarizeStats(state.stats, state.pending, Date.now(), state.defaultModel);
   const staleDaily =
     !state.briefing ||
     Date.now() - Date.parse(state.briefing.generatedAt) > 20 * 60 * 60 * 1000;
@@ -17,6 +24,7 @@ export async function onRequestGet({ request, env }) {
     {
       shouldRun: Boolean(state.pending) || staleDaily,
       reason: state.pending ? 'on_demand' : staleDaily ? 'daily_due' : 'fresh',
+      defaultModel: state.defaultModel,
       pending: state.pending,
       lastGeneratedAt: state.briefing?.generatedAt || null,
       runsToday: summary.runsToday,
@@ -26,40 +34,77 @@ export async function onRequestGet({ request, env }) {
   );
 }
 
-// POST /api/intel/trigger — open, instruction-less trigger gated by 2-hour cooldown & daily cap.
-// When the private INTEL_RUNNER Service Binding is attached, runs the locked-down Workers AI briefing
-// inline in ~5-8s and returns the fresh briefing immediately; otherwise queues a pending flag.
-export async function onRequestPost({ env }) {
-  // Deliberately ignore request body so no external instructions can ever be injected.
-  const result = await recordTriggerRequest(env);
+// POST /api/intel/trigger — open, instruction-less trigger gated by per-model 2-hour cooldown & daily cap.
+// Strictly accepts only an allowlisted `modelKey` enum (ignores all other fields — zero prompt injection surface).
+export async function onRequestPost({ request, env }) {
+  let requestedModelKey = null;
+  try {
+    const body = await request.json();
+    if (body && typeof body.modelKey === 'string') {
+      requestedModelKey = body.modelKey.trim();
+    }
+  } catch {
+    // Empty or non-JSON body defaults to the currently configured default model
+  }
+
+  const result = await recordTriggerRequest(env, requestedModelKey);
   if (!result.ok) {
     return jsonResponse(result, { status: result.status, cacheSeconds: 0 });
   }
+
+  const targetKey = result.modelKey;
+  const meta = INTEL_MODEL_MAP[targetKey];
 
   if (env?.INTEL_RUNNER && typeof env.INTEL_RUNNER.fetch === 'function') {
     try {
       const runnerRes = await env.INTEL_RUNNER.fetch('https://internal/run', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ triggerType: 'on_demand' }),
+        body: JSON.stringify({ triggerType: 'on_demand', modelKey: targetKey }),
       });
-      if (runnerRes.ok) {
-        const data = await runnerRes.json();
+      const data = await runnerRes.json().catch(() => ({}));
+      if (runnerRes.ok && data?.ok) {
         const freshState = await readIntelState(env);
         return jsonResponse(
           {
             ok: true,
             status: 200,
             code: 'completed',
-            message: 'Fresh AI & Reddit briefing synthesized!',
-            briefing: data.briefing || freshState.briefing,
-            summary: summarizeStats(freshState.stats, freshState.pending),
+            modelKey: targetKey,
+            message: `Fresh ${meta?.label || targetKey} briefing synthesized (cached 24h)!`,
+            briefing: data.briefing || freshState.briefingsByModel[targetKey] || freshState.briefing,
+            defaultModel: freshState.defaultModel,
+            models: buildModelsPayload(freshState),
+            briefingsByModel: freshState.briefingsByModel,
+            summary: summarizeStats(freshState.stats, freshState.pending, Date.now(), freshState.defaultModel),
           },
           { status: 200, cacheSeconds: 0 }
         );
       }
-    } catch {
-      // Fall through cleanly to queued state if inline runner errors
+      // Roll back per-model cooldown if Workers AI returned an error so user can retry cleanly
+      await rollbackTriggerRequest(env, targetKey, result.prevTriggerForModel);
+      return jsonResponse(
+        {
+          ok: false,
+          status: 502,
+          code: 'runner_error',
+          modelKey: targetKey,
+          message: data?.error || `${meta?.label || targetKey} synthesis failed — please retry.`,
+        },
+        { status: 502, cacheSeconds: 0 }
+      );
+    } catch (err) {
+      await rollbackTriggerRequest(env, targetKey, result.prevTriggerForModel);
+      return jsonResponse(
+        {
+          ok: false,
+          status: 502,
+          code: 'runner_exception',
+          modelKey: targetKey,
+          message: `Runner error for ${meta?.label || targetKey}: ${String(err?.message || err).slice(0, 140)}`,
+        },
+        { status: 502, cacheSeconds: 0 }
+      );
     }
   }
 

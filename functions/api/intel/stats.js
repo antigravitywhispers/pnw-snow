@@ -1,5 +1,5 @@
 import { jsonResponse } from '../_lib.js';
-import { readIntelState, summarizeStats } from '../_intel-store.js';
+import { readIntelState, summarizeStats, buildModelsPayload } from '../_intel-store.js';
 
 export async function onRequestGet({ env }) {
   const state = await readIntelState(env);
@@ -7,7 +7,9 @@ export async function onRequestGet({ env }) {
     {
       kvConfigured: state.kvConfigured,
       triggerEnabled: state.triggerEnabled,
-      ...summarizeStats(state.stats, state.pending),
+      defaultModel: state.defaultModel,
+      models: buildModelsPayload(state),
+      ...summarizeStats(state.stats, state.pending, Date.now(), state.defaultModel),
     },
     { cacheSeconds: 0 }
   );

@@ -36,7 +36,10 @@ import {
   validateAndSanitizeBriefing,
   recordTriggerRequest,
   saveUploadedBriefing,
+  setDefaultModel,
+  readIntelState,
   COOLDOWN_MS,
+  MODEL_CACHE_TTL_MS,
   DAILY_ON_DEMAND_CAP,
 } from '../functions/api/_intel-store.js';
 
@@ -447,50 +450,86 @@ export const TEST_CASES = [
     },
   },
   {
-    // Verify AI/Reddit intel briefing sanitization, 2-hour global cooldown, daily cap enforcement, and kill switch.
-    name: 'intel store enforces schema sanitization, 2-hour cooldown, daily cap, and kill switch',
+    // Verify multi-model per-model 24h caching (no overwriting), per-model 2-hour cooldown, default selector, daily cap, and kill switch.
+    name: 'intel store enforces per-model 24h cache isolation, per-model 2h cooldown, default selector, daily cap, and kill switch',
     async fn() {
-      const check = validateAndSanitizeBriefing({
-        headline: '<b>Storm</b> alert',
+      const t0 = Date.parse('2026-12-19T16:00:00Z');
+      const checkLlama = validateAndSanitizeBriefing({
+        generatedAt: new Date(t0 + 60_000).toISOString(),
+        modelKey: 'llama-3.3-70b',
+        model: 'Llama 3.3 70B (Cloudflare Workers AI)',
+        headline: '<b>Storm</b> alert from Llama',
         redditIssues: [{ spotId: 'stevens', severity: 'high', title: '<script>x</script>Lot A full', summary: 'Filled early', url: 'javascript:alert(1)' }],
       });
-      assertEqual(check.ok, true);
-      assertEqual(check.briefing.headline, 'Storm alert', 'strips HTML tags');
-      assertEqual(check.briefing.redditIssues[0].url, null, 'rejects non-http(s) URLs');
+      assertEqual(checkLlama.ok, true);
+      assertEqual(checkLlama.briefing.headline, 'Storm alert from Llama', 'strips HTML tags');
+      assertEqual(checkLlama.briefing.redditIssues[0].url, null, 'rejects non-http(s) URLs');
+
+      const checkHelium = validateAndSanitizeBriefing({
+        generatedAt: new Date(t0 + 120_000).toISOString(),
+        modelKey: 'gemini-helium',
+        model: 'Gemini Helium (Antigravity)',
+        headline: 'Helium deep dive verdict',
+      });
 
       const kv = makeMockKv();
       const env = { INTEL_KV: kv, INTEL_TRIGGER_ENABLED: 'true' };
-      const t0 = Date.parse('2026-12-19T16:00:00Z');
 
-      // First trigger succeeds
-      const r1 = await recordTriggerRequest(env, t0);
-      assertEqual(r1.ok, true, 'first trigger allowed');
-      // Upload clears pending and records run
-      await saveUploadedBriefing(env, check.briefing, t0 + 60_000);
-      // Immediate second trigger blocked by 2h cooldown and increments rateLimitedCount
-      const r2 = await recordTriggerRequest(env, t0 + 10 * 60_000);
-      assertEqual(r2.ok, false, 'within 2h cooldown must be rejected');
+      // 1) First trigger on llama-3.3-70b succeeds and saves
+      const r1 = await recordTriggerRequest(env, 'llama-3.3-70b', t0);
+      assertEqual(r1.ok, true, 'first llama trigger allowed');
+      await saveUploadedBriefing(env, checkLlama.briefing, t0 + 60_000);
+
+      // 2) Immediate second trigger on SAME model blocked by per-model 2h cooldown
+      const r2 = await recordTriggerRequest(env, 'llama-3.3-70b', t0 + 10 * 60_000);
+      assertEqual(r2.ok, false, 'within 2h cooldown for same model must be rejected');
       assertEqual(r2.code, 'cooldown');
       assertEqual(r2.summary.rateLimitedCount, 1, 'rateLimitedCount increments immediately in response');
-      // Trigger after 2h + 1m succeeds
-      const r3 = await recordTriggerRequest(env, t0 + COOLDOWN_MS + 120_000);
+
+      // 3) Immediate trigger on a DIFFERENT model (gpt-oss-120b) IS allowed right away!
+      const rDiff = await recordTriggerRequest(env, 'gpt-oss-120b', t0 + 11 * 60_000);
+      assertEqual(rDiff.ok, true, 'different model must not be blocked by llama cooldown');
+
+      // 4) Saving Gemini Helium briefing must NOT overwrite Llama 3.3 briefing
+      await saveUploadedBriefing(env, checkHelium.briefing, t0 + 120_000);
+      const stateBoth = await readIntelState(env, t0 + 15 * 60_000);
+      assertEqual(stateBoth.briefingsByModel['llama-3.3-70b']?.headline, 'Storm alert from Llama', 'llama preserved');
+      assertEqual(stateBoth.briefingsByModel['gemini-helium']?.headline, 'Helium deep dive verdict', 'helium cached separately');
+
+      // 5) 24h cache expiry removes stale model briefings cleanly
+      const stateExpired = await readIntelState(env, t0 + MODEL_CACHE_TTL_MS + 600_000);
+      assertEqual(Boolean(stateExpired.briefingsByModel['gemini-helium']), false, 'helium expires after 24h');
+
+      // 6) Default model switching: allows schedulable serverless models, rejects Antigravity-only Helium for cron
+      const setOk = await setDefaultModel(env, 'gemma-4-26b');
+      assertEqual(setOk.ok, true, 'can switch default to gemma-4-26b');
+      assertEqual(setOk.defaultModel, 'gemma-4-26b');
+      const setHelium = await setDefaultModel(env, 'gemini-helium');
+      assertEqual(setHelium.ok, false, 'helium cannot be set as Cloudflare Cron default');
+
+      // 7) Triggering llama after 2h + 1m succeeds
+      const r3 = await recordTriggerRequest(env, 'llama-3.3-70b', t0 + COOLDOWN_MS + 120_000);
       assertEqual(r3.ok, true, 'after 2h cooldown must succeed');
 
-      // Exhaust daily on-demand cap
+      // 8) Exhaust daily on-demand cap across models within the same Pacific day
+      const models = ['llama-3.3-70b', 'gpt-oss-120b', 'gemma-4-26b', 'qwen3.8-27b'];
       let now = t0 + COOLDOWN_MS + 180_000;
-      await saveUploadedBriefing(env, check.briefing, now);
-      for (let i = 2; i < DAILY_ON_DEMAND_CAP; i++) {
-        now += COOLDOWN_MS + 60_000;
-        const ok = await recordTriggerRequest(env, now);
-        assertEqual(ok.ok, true, `run ${i + 1} within daily cap`);
-        await saveUploadedBriefing(env, check.briefing, now + 30_000);
+      const capKv = makeMockKv();
+      const capEnv = { INTEL_KV: capKv, INTEL_TRIGGER_ENABLED: 'true' };
+      for (let i = 0; i < DAILY_ON_DEMAND_CAP; i++) {
+        const mk = models[i % models.length];
+        if (i > 0 && i % models.length === 0) now += COOLDOWN_MS + 60_000;
+        const ok = await recordTriggerRequest(capEnv, mk, now);
+        assertEqual(ok.ok, true, `run ${i + 1} (${mk}) within daily cap`);
+        await saveUploadedBriefing(capEnv, { ...checkLlama.briefing, modelKey: mk, triggerType: 'on_demand', generatedAt: new Date(now + 10_000).toISOString() }, now + 10_000);
+        now += 60_000;
       }
-      const capped = await recordTriggerRequest(env, now + COOLDOWN_MS + 60_000);
+      const capped = await recordTriggerRequest(capEnv, 'llama-3.3-70b', now + COOLDOWN_MS + 60_000);
       assertEqual(capped.ok, false, 'exceeding daily cap rejected');
       assertEqual(capped.code, 'daily_cap');
 
-      // Kill switch blocks triggers immediately
-      const paused = await recordTriggerRequest({ INTEL_KV: kv, INTEL_TRIGGER_ENABLED: 'false' }, now + 99999999);
+      // 9) Kill switch blocks triggers immediately
+      const paused = await recordTriggerRequest({ INTEL_KV: kv, INTEL_TRIGGER_ENABLED: 'false' }, 'llama-3.3-70b', now + 99999999);
       assertEqual(paused.code, 'disabled');
     },
   },

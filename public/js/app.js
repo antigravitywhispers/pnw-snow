@@ -64,6 +64,9 @@ const state = {
   visibleModels: new Set(FORECAST_MODELS.map((m) => m.id)),
   selectedForecastIdx: null,
   lightboxCamId: null,
+  selectedIntelModel: null,
+  intelCompareOpen: false,
+  defaultModelBusy: false,
   triggerBusy: false,
   triggerFeedback: null,
   nowMs: Date.now(),
@@ -388,8 +391,27 @@ function renderNowTab() {
   ];
   const grooming = state.data.resorts?.grooming || null;
   const intel = state.data.intel || null;
-  const briefing = intel?.briefing || null;
   const stats = intel?.stats || null;
+  const intelModels = intel?.models?.length
+    ? intel.models
+    : [
+        { key: 'llama-3.3-70b', label: 'Llama 3.3 70B', shortLabel: 'Llama 3.3', provider: 'workers_ai', canTrigger: true, canSchedule: true, isDefault: true, hasCached: Boolean(intel?.briefing), cooldownRemainingSec: stats?.cooldownRemainingSec || 0, canTriggerNow: Boolean(stats?.canTriggerNow), note: 'Meta 70B fast instruct · Cloudflare Workers AI (Free)' },
+        { key: 'gpt-oss-120b', label: 'GPT-OSS 120B', shortLabel: 'GPT-OSS 120B', provider: 'workers_ai', canTrigger: true, canSchedule: true, isDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: Boolean(stats?.canTriggerNow), note: 'OpenAI 120B open reasoning · Cloudflare Workers AI (Free)' },
+        { key: 'gemma-4-26b', label: 'Gemma 4 26B', shortLabel: 'Gemma 4 26B', provider: 'workers_ai', canTrigger: true, canSchedule: true, isDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: Boolean(stats?.canTriggerNow), note: 'Google Gemini-derived open reasoning · Cloudflare Workers AI (Free)' },
+        { key: 'qwen3.8-27b', label: 'Qwen 3.8 27B', shortLabel: 'Qwen 3.8 27B', provider: 'workers_ai', canTrigger: true, canSchedule: true, isDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: Boolean(stats?.canTriggerNow), note: 'Alibaba 27B reasoning · Cloudflare Workers AI (Free)' },
+        { key: 'gemini-helium', label: 'Gemini Helium', shortLabel: 'Gemini Helium', provider: 'antigravity', canTrigger: false, canSchedule: false, isDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: false, note: 'Antigravity model · runs via snow-intel-briefing skill' },
+      ];
+  const defaultIntelKey = intel?.defaultModel || intelModels.find((m) => m.isDefault)?.key || 'llama-3.3-70b';
+  const activeIntelKey =
+    state.selectedIntelModel && intelModels.some((m) => m.key === state.selectedIntelModel)
+      ? state.selectedIntelModel
+      : defaultIntelKey;
+  const activeIntelModel = intelModels.find((m) => m.key === activeIntelKey) || intelModels[0];
+  const briefingsByModel = intel?.briefingsByModel || (intel?.briefing ? { [defaultIntelKey]: intel.briefing } : {});
+  const briefing = briefingsByModel[activeIntelKey] || (activeIntelKey === defaultIntelKey ? intel?.briefing || null : null);
+  const cachedModelEntries = intelModels
+    .map((m) => ({ meta: m, briefing: briefingsByModel[m.key] || null }))
+    .filter((e) => e.briefing);
 
   // Deduplicate identical alerts across both passes
   const uniqueAlerts = [];
@@ -677,80 +699,158 @@ function renderNowTab() {
     </div>
 
     <!-- AI / Reddit Intelligence Briefing Card -->
-    <div class="card">
+    <div class="card" id="intel-card">
       <div class="card-header">
         <div>
           <h2 class="card-title">AI &amp; Reddit Conditions Briefing</h2>
-          <p class="card-sub">Fixed private rubric · runs daily at 6:30 AM PT + 2h rate-limited refresh · scans Reddit, resort blogs, Kongsbergers &amp; WSDOT (zero external instructions accepted)</p>
+          <p class="card-sub">Fixed private rubric · default model runs daily at 9:00 AM PT · other models run on demand &amp; cache 24h (zero external instructions accepted)</p>
         </div>
         <div class="chip-row">
-          <button id="btn-trigger-intel" class="btn-primary" type="button" ${
-            state.triggerBusy || (stats && !stats.canTriggerNow) ? 'disabled' : ''
-          }>
-            ${
-              state.triggerBusy
-                ? 'Queuing…'
-                : stats?.pendingRequest
-                  ? 'Refresh Queued…'
-                  : stats?.cooldownRemainingSec > 0
-                    ? `Cooldown (${Math.ceil(stats.cooldownRemainingSec / 60)}m)`
-                    : 'Request Fresh Briefing'
-            }
-          </button>
+          ${
+            cachedModelEntries.length >= 2
+              ? `<button id="btn-toggle-intel-compare" class="${state.intelCompareOpen ? 'btn-primary' : 'btn-secondary'}" type="button">
+                  ${state.intelCompareOpen ? 'Single Model View' : `Compare (${cachedModelEntries.length})`}
+                </button>`
+              : ''
+          }
           <a class="btn-secondary" href="https://www.reddit.com/r/stevenspass/new/" target="_blank" rel="noopener noreferrer">r/stevenspass ↗</a>
           <a class="btn-secondary" href="https://www.reddit.com/r/SummitAtSnoqualmie/" target="_blank" rel="noopener noreferrer">r/Snoqualmie ↗</a>
         </div>
       </div>
 
+      <!-- Model Switcher Pill Bar -->
+      <div class="intel-model-bar" role="tablist" aria-label="AI Briefing Models">
+        ${intelModels
+          .map((m) => {
+            const isSel = !state.intelCompareOpen && m.key === activeIntelKey;
+            const hasCache = Boolean(briefingsByModel[m.key]);
+            return `<button class="intel-model-pill ${isSel ? 'active' : ''}" type="button" role="tab" aria-selected="${isSel ? 'true' : 'false'}" data-intel-model="${esc(m.key)}" title="${esc(m.note)}">
+              <span class="intel-dot ${hasCache ? 'cached' : ''}" aria-hidden="true"></span>
+              <span>${esc(m.shortLabel)}</span>
+              ${m.isDefault ? '<span class="intel-star" title="Daily 9:00 AM PT scheduled default">★</span>' : ''}
+            </button>`;
+          })
+          .join('')}
+      </div>
+
+      ${
+        !state.intelCompareOpen
+          ? `<div class="intel-controls">
+              <div class="small muted">
+                <strong style="color:var(--text)">${esc(activeIntelModel.label)}</strong> · ${esc(activeIntelModel.note)}
+                ${briefing?.cachedUntilIso ? ` · Cached 24h` : ''}
+              </div>
+              <div class="chip-row">
+                ${
+                  activeIntelModel.canSchedule
+                    ? activeIntelModel.isDefault
+                      ? `<span class="badge badge-green">★ Daily 9 AM Default</span>`
+                      : `<button id="btn-set-default-model" class="btn-secondary" type="button" data-default-model="${esc(activeIntelModel.key)}" ${state.defaultModelBusy ? 'disabled' : ''}>
+                          ${state.defaultModelBusy ? 'Saving…' : 'Set as Daily Default'}
+                        </button>`
+                    : `<span class="badge badge-info">Antigravity · On-Demand</span>`
+                }
+                ${
+                  activeIntelModel.canTrigger
+                    ? `<button id="btn-trigger-intel" class="btn-primary" type="button" data-trigger-model="${esc(activeIntelModel.key)}" ${
+                        state.triggerBusy || !activeIntelModel.canTriggerNow ? 'disabled' : ''
+                      }>
+                        ${
+                          state.triggerBusy
+                            ? `Running ${esc(activeIntelModel.shortLabel)}…`
+                            : activeIntelModel.cooldownRemainingSec > 0
+                              ? `Cooldown (${Math.ceil(activeIntelModel.cooldownRemainingSec / 60)}m)`
+                              : stats?.dailyCapReached
+                                ? 'Daily Cap Reached'
+                                : briefing
+                                  ? `Refresh ${esc(activeIntelModel.shortLabel)}`
+                                  : `Run ${esc(activeIntelModel.shortLabel)}`
+                        }
+                      </button>`
+                    : ''
+                }
+              </div>
+            </div>`
+          : ''
+      }
+
       ${state.triggerFeedback ? `<div class="pass-box warn" style="margin-bottom:8px">${esc(state.triggerFeedback)}</div>` : ''}
 
       ${
-        briefing
-          ? `<div class="freshness-bar">
-              <span><strong>${esc(briefing.headline)}</strong></span>
-              <span class="muted">Updated ${esc(fmtShortDateTime(briefing.generatedAt))} · ${esc(briefing.model)}</span>
-            </div>
-            ${
-              briefing.tripSanityCheck
-                ? `<div class="pass-box" style="margin-bottom:10px"><strong>Trip Sanity Check:</strong> ${esc(briefing.tripSanityCheck)}</div>`
-                : ''
-            }
-            ${
-              briefing.redditIssues?.length
-                ? `<div class="small muted" style="font-weight:700;margin-bottom:6px">Active Reddit Issues &amp; Crowd Reports</div>
-                   ${briefing.redditIssues
-                     .map(
-                       (iss) => `<div class="issue-item ${esc(iss.severity)}">
-                         <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                           <strong>${esc(iss.title)}</strong>
-                           <span class="small muted">${esc(iss.subreddit)} · ${esc(iss.postedAgo)} ${iss.url ? `<a href="${esc(iss.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>` : ''}</span>
-                         </div>
-                         <div class="small" style="margin-top:3px">${esc(iss.summary)}</div>
-                       </div>`
-                     )
-                     .join('')}`
-                : ''
-            }
-            ${
-              briefing.xcVerdicts?.length
-                ? `<div class="small muted" style="font-weight:700;margin:8px 0 4px">AI XC Grooming Takeaway</div>
-                   ${briefing.xcVerdicts
-                     .map(
-                       (x) => `<div class="pass-box" style="margin-bottom:6px"><strong>${esc(x.area)} — ${esc(x.verdict)}</strong><div class="small">${esc(x.summary)}</div></div>`
-                     )
-                     .join('')}`
-                : ''
-            }`
-          : `<div class="empty-note">
-              No AI briefing published yet${intel && !intel.kvConfigured ? ' (bind INTEL_KV in Cloudflare Pages to store briefings from your remote Antigravity skill)' : ''}. Live weather, SNOTEL, WSDOT, Snoqualmie &amp; Kongsbergers feeds above stay 100% active.
+        state.intelCompareOpen && cachedModelEntries.length >= 2
+          ? `<div class="intel-compare-grid">
+              ${cachedModelEntries
+                .map(({ meta, briefing: b }) => {
+                  const tokTotal = (b.metrics?.promptTokens || 0) + (b.metrics?.outputTokens || 0);
+                  const xc = b.xcVerdicts?.[0];
+                  return `<div class="intel-compare-card ${meta.isDefault ? 'is-default' : ''}">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+                      <strong>${esc(meta.label)}${meta.isDefault ? ' ★' : ''}</strong>
+                      <span class="small muted">${b.metrics?.durationSec ? `${b.metrics.durationSec}s` : ''}${tokTotal ? ` · ${tokTotal.toLocaleString()} tok` : ''}</span>
+                    </div>
+                    <div class="small muted">Updated ${esc(fmtShortDateTime(b.generatedAt))} · ${b.redditIssues?.length || 0} Reddit issue${(b.redditIssues?.length || 0) === 1 ? '' : 's'}</div>
+                    <div style="font-weight:700;font-size:0.86rem">${esc(b.headline)}</div>
+                    ${b.tripSanityCheck ? `<div class="small"><strong>Sanity Check:</strong> ${esc(b.tripSanityCheck)}</div>` : ''}
+                    ${xc ? `<div class="small"><strong>XC:</strong> ${esc(xc.verdict)} — ${esc(xc.summary)}</div>` : ''}
+                    ${
+                      b.redditIssues?.length
+                        ? `<div class="small muted"><strong>Reddit:</strong> ${b.redditIssues.map((i) => `${esc(i.subreddit)}: ${esc(i.title)}`).join(' · ')}</div>`
+                        : `<div class="small muted"><strong>Reddit:</strong> No active crowd issues flagged</div>`
+                    }
+                  </div>`;
+                })
+                .join('')}
             </div>`
+          : briefing
+            ? `<div class="freshness-bar">
+                <span><strong>${esc(briefing.headline)}</strong></span>
+                <span class="muted">Updated ${esc(fmtShortDateTime(briefing.generatedAt))} · ${esc(briefing.model)}${briefing.metrics?.durationSec ? ` · ${briefing.metrics.durationSec}s` : ''}${(briefing.metrics?.promptTokens || briefing.metrics?.outputTokens) ? ` · ${((briefing.metrics.promptTokens || 0) + (briefing.metrics.outputTokens || 0)).toLocaleString()} tok` : ''}</span>
+              </div>
+              ${
+                briefing.tripSanityCheck
+                  ? `<div class="pass-box" style="margin-bottom:10px"><strong>Trip Sanity Check:</strong> ${esc(briefing.tripSanityCheck)}</div>`
+                  : ''
+              }
+              ${
+                briefing.redditIssues?.length
+                  ? `<div class="small muted" style="font-weight:700;margin-bottom:6px">Active Reddit Issues &amp; Crowd Reports</div>
+                     ${briefing.redditIssues
+                       .map(
+                         (iss) => `<div class="issue-item ${esc(iss.severity)}">
+                           <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                             <strong>${esc(iss.title)}</strong>
+                             <span class="small muted">${esc(iss.subreddit)} · ${esc(iss.postedAgo)} ${iss.url ? `<a href="${esc(iss.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>` : ''}</span>
+                           </div>
+                           <div class="small" style="margin-top:3px">${esc(iss.summary)}</div>
+                         </div>`
+                       )
+                       .join('')}`
+                  : ''
+              }
+              ${
+                briefing.xcVerdicts?.length
+                  ? `<div class="small muted" style="font-weight:700;margin:8px 0 4px">AI XC Grooming Takeaway</div>
+                     ${briefing.xcVerdicts
+                       .map(
+                         (x) => `<div class="pass-box" style="margin-bottom:6px"><strong>${esc(x.area)} — ${esc(x.verdict)}</strong><div class="small">${esc(x.summary)}</div></div>`
+                       )
+                       .join('')}`
+                  : ''
+              }`
+            : `<div class="empty-note">
+                ${
+                  activeIntelModel.canTrigger
+                    ? `No cached 24h briefing for <strong>${esc(activeIntelModel.label)}</strong> yet. Click <strong>Run ${esc(activeIntelModel.shortLabel)}</strong> above to generate &amp; cache it for 24h without overwriting other models.`
+                    : `No cached 24h briefing for <strong>${esc(activeIntelModel.label)}</strong> yet. Run <code>snow-intel-briefing</code> from an Antigravity chat on Gemini Helium to publish here without overwriting your scheduled Workers AI model.`
+                }
+              </div>`
       }
 
       ${
         stats
           ? `<div class="small muted" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:12px">
               <span>Runs today: <strong>${stats.runsToday}/${stats.dailyTotalCap}</strong> (on-demand ${stats.onDemandToday}/${stats.dailyOnDemandCap})</span>
-              <span>Last 7d: <strong>${stats.runsLast7d}</strong> runs</span>
+              <span>Cached 24h: <strong>${cachedModelEntries.length}/${intelModels.length}</strong> models</span>
               <span>Rate-limited hits: <strong>${stats.rateLimitedCount}</strong></span>
               ${stats.totalTokens7d ? `<span>7d tokens: <strong>${stats.totalTokens7d.toLocaleString()}</strong></span>` : ''}
               ${stats.totalBytes7d ? `<span>7d fetched: <strong>${Math.round(stats.totalBytes7d / 1024)} KB</strong></span>` : ''}
@@ -1651,17 +1751,31 @@ async function loadAllData() {
   );
 }
 
-async function handleTriggerIntel() {
+async function handleTriggerIntel(modelKey) {
   if (state.triggerBusy) return;
+  const targetKey = modelKey || state.selectedIntelModel || state.data.intel?.defaultModel || 'llama-3.3-70b';
   if (isDemo) {
-    state.triggerFeedback = 'Demo mode: queued instruction-less trigger! Global 2-hour cooldown activated.';
-    if (state.data.intel?.stats) {
-      state.data.intel.stats.canTriggerNow = false;
-      state.data.intel.stats.cooldownRemainingSec = 7200;
-      state.data.intel.stats.onDemandToday += 1;
-      state.data.intel.stats.runsToday += 1;
-      state.data.intel.stats.pendingRequest = { requestedAtIso: new Date(state.nowMs).toISOString() };
+    const intel = state.data.intel;
+    const meta = intel?.models?.find((m) => m.key === targetKey);
+    if (meta && intel) {
+      meta.cooldownRemainingSec = 7200;
+      meta.canTriggerNow = false;
+      meta.hasCached = true;
+      if (!intel.briefingsByModel) intel.briefingsByModel = {};
+      if (!intel.briefingsByModel[targetKey] && intel.briefing) {
+        intel.briefingsByModel[targetKey] = {
+          ...intel.briefing,
+          modelKey: targetKey,
+          model: `${meta.label} (Demo)`,
+          generatedAt: new Date(state.nowMs).toISOString(),
+        };
+      }
+      if (intel.stats) {
+        intel.stats.onDemandToday += 1;
+        intel.stats.runsToday += 1;
+      }
     }
+    state.triggerFeedback = `Demo mode: synthesized & cached ${meta?.label || targetKey} for 24h without overwriting other models.`;
     renderNowTab();
     return;
   }
@@ -1670,12 +1784,23 @@ async function handleTriggerIntel() {
   state.triggerFeedback = null;
   renderNowTab();
   try {
-    const res = await fetch('/api/intel/trigger', { method: 'POST' });
+    const res = await fetch('/api/intel/trigger', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ modelKey: targetKey }),
+    });
     const body = await res.json().catch(() => ({}));
-    state.triggerFeedback = body.message || (res.ok ? 'Briefing refresh completed.' : `Trigger response (${res.status})`);
+    state.triggerFeedback = body.message || (res.ok ? 'Briefing synthesized and cached for 24h.' : `Trigger response (${res.status})`);
     if (!state.data.intel) state.data.intel = {};
+    if (body.defaultModel) state.data.intel.defaultModel = body.defaultModel;
+    if (body.models) state.data.intel.models = body.models;
+    if (body.briefingsByModel) state.data.intel.briefingsByModel = body.briefingsByModel;
     if (body.briefing) {
-      state.data.intel.briefing = body.briefing;
+      if (!state.data.intel.briefingsByModel) state.data.intel.briefingsByModel = {};
+      state.data.intel.briefingsByModel[targetKey] = body.briefing;
+      if (targetKey === state.data.intel.defaultModel) {
+        state.data.intel.briefing = body.briefing;
+      }
     }
     if (body.summary) {
       state.data.intel.stats = body.summary;
@@ -1685,6 +1810,52 @@ async function handleTriggerIntel() {
     state.triggerFeedback = 'Network error contacting /api/intel/trigger.';
   } finally {
     state.triggerBusy = false;
+    renderNowTab();
+  }
+}
+
+async function handleSetDefaultModel(modelKey) {
+  if (state.defaultModelBusy || !modelKey) return;
+  if (isDemo) {
+    const intel = state.data.intel;
+    if (intel?.models) {
+      intel.defaultModel = modelKey;
+      intel.models.forEach((m) => {
+        m.isDefault = m.key === modelKey;
+      });
+    }
+    state.triggerFeedback = `Demo mode: daily 9:00 AM PT default switched to ${modelKey}.`;
+    renderNowTab();
+    return;
+  }
+
+  state.defaultModelBusy = true;
+  state.triggerFeedback = null;
+  renderNowTab();
+  try {
+    const res = await fetch('/api/intel/default', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ modelKey }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.ok && body.ok) {
+      if (!state.data.intel) state.data.intel = {};
+      state.data.intel.defaultModel = body.defaultModel;
+      if (body.models) state.data.intel.models = body.models;
+      if (body.briefingsByModel) state.data.intel.briefingsByModel = body.briefingsByModel;
+      if (body.briefing) state.data.intel.briefing = body.briefing;
+      if (body.stats) state.data.intel.stats = body.stats;
+      const meta = (body.models || []).find((m) => m.key === body.defaultModel);
+      state.triggerFeedback = `Daily 9:00 AM PT default switched to ${meta?.label || body.defaultModel}.`;
+      saveClientCache();
+    } else {
+      state.triggerFeedback = body.error || `Could not update default model (${res.status}).`;
+    }
+  } catch {
+    state.triggerFeedback = 'Network error updating default model.';
+  } finally {
+    state.defaultModelBusy = false;
     renderNowTab();
   }
 }
@@ -1849,8 +2020,27 @@ function bindEvents() {
       renderPlanTab();
       return;
     }
-    if (e.target.closest('#btn-trigger-intel')) {
-      handleTriggerIntel();
+    const intelModelBtn = e.target.closest('[data-intel-model]');
+    if (intelModelBtn) {
+      state.selectedIntelModel = intelModelBtn.dataset.intelModel;
+      state.intelCompareOpen = false;
+      state.triggerFeedback = null;
+      renderNowTab();
+      return;
+    }
+    if (e.target.closest('#btn-toggle-intel-compare')) {
+      state.intelCompareOpen = !state.intelCompareOpen;
+      renderNowTab();
+      return;
+    }
+    const defaultBtn = e.target.closest('#btn-set-default-model');
+    if (defaultBtn) {
+      handleSetDefaultModel(defaultBtn.dataset.defaultModel);
+      return;
+    }
+    const trigBtn = e.target.closest('#btn-trigger-intel');
+    if (trigBtn) {
+      handleTriggerIntel(trigBtn.dataset.triggerModel);
     }
   });
 

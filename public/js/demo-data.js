@@ -695,95 +695,123 @@ export function getDemoBundle(scenario = 'powder_weekend') {
     errors: [],
   };
 
+  const llamaDemoBriefing = {
+    schemaVersion: 1,
+    generatedAt: new Date(Date.parse(nowIso) - 42 * 60_000).toISOString(),
+    cachedUntilIso: new Date(Date.parse(nowIso) + 23 * 3600_000).toISOString(),
+    triggerType: 'scheduled_daily',
+    modelKey: 'llama-3.3-70b',
+    model: 'Llama 3.3 70B (Cloudflare Workers AI)',
+    headline: isStorm
+      ? 'Big storm cycle: Stevens Select Pass night-only (3 PM+) with backside patrol hold; Snoqualmie opens West tomorrow.'
+      : isMon
+        ? 'Prime Off-Peak Monday: firm groomers at both resorts + freshly set Cabin Creek & Erling Stordahl corduroy.'
+        : 'Warm rain event + MLK Day blackout — skip XC (icy/washed out) and check upper-mountain snow levels.',
+    tripSanityCheck: isStorm
+      ? 'Your Monday off-day looks cleaner & less crowded with full Select/Off-Peak all-day access — only hit tonight (3 PM+) at Stevens if you want deep frontside storm laps and don’t mind slow US-2 traffic.'
+      : isMon
+        ? 'Both Select and Off-Peak passes scan all day today with zero holiday blackout. Alpine Ski or Skate XC are the standout picks.'
+        : 'Heads up: MLK Monday blocks 9 AM–3 PM on both Select & Off-Peak passes, AND heavy rain hit Sno-Park elevations. Shift your weekday off to Friday when colder snow returns.',
+    redditIssues: isStorm
+      ? [
+          {
+            spotId: 'stevens',
+            severity: 'high',
+            title: 'r/stevenspass: Lot A & G filled by 8:40 AM; Hogsback delayed 35m',
+            summary: 'Multiple riders report parking turnover starts around 1:30–2:30 PM — ideal timing for 3 PM Select Pass arrival.',
+            subreddit: 'r/stevenspass',
+            postedAgo: '1h ago',
+            url: 'https://www.reddit.com/r/stevenspass/new/',
+          },
+          {
+            spotId: 'snoqualmie',
+            severity: 'medium',
+            title: 'r/SummitAtSnoqualmie: Crews digging out Summit West chairs for Sun opening',
+            summary: 'Confirmed Pacific Crest & Little Thunder targeted for 9 AM Sunday; Central & Alpental still building base.',
+            subreddit: 'r/SummitAtSnoqualmie',
+            postedAgo: '2h ago',
+            url: 'https://www.reddit.com/r/SummitAtSnoqualmie/',
+          },
+        ]
+      : [
+          {
+            spotId: 'stevens',
+            severity: 'low',
+            title: 'r/stevenspass: Smooth Monday morning, walk-on Skyline & Brooks',
+            summary: 'Riders report zero lift lines and fast chalky groomers across frontside and Mill Valley.',
+            subreddit: 'r/stevenspass',
+            postedAgo: '45m ago',
+            url: 'https://www.reddit.com/r/stevenspass/new/',
+          },
+        ],
+    resortBlogs: [
+      {
+        spotId: 'stevens',
+        headline: 'Stevens Pass Weather & Patrol Report',
+        takeaway: isStorm
+          ? '16" new snow; frontside spinning, backside on patrol hold pending stability checks.'
+          : 'Cold groomed surfaces across 12/14 lifts; check wind forecast before afternoon backside laps.',
+        url: 'https://www.stevenspass.com/the-mountain/mountain-conditions/weather-report.aspx',
+      },
+      {
+        spotId: 'snoqualmie',
+        headline: 'Summit at Snoqualmie Daily Report',
+        takeaway: isStorm
+          ? '12" in 12h; opening day tomorrow at Summit West (9 AM–4 PM).'
+          : 'West, Central & Alpental open with groomed runs; check area hours before evening sessions.',
+        url: 'https://www.summitatsnoqualmie.com/mountain-report',
+      },
+    ],
+    xcVerdicts: [
+      {
+        area: 'Cabin Creek & Erling Stordahl (Crystal Springs)',
+        verdict: isMon ? 'Go · Skate & Classic' : isRain ? 'Skip · Washed Out / Icy' : 'Caution · No Grooming',
+        summary: isMon
+          ? 'Freshly groomed skate corduroy & classic tracks on lower trails + Trollhaugen.'
+          : isRain
+            ? 'Rain washed out lower tracks and refroze ruts — wait for next refresh.'
+            : 'Wet heavy snow paused morning grooming — skip skate, classic only if touring.',
+        url: 'https://www.kongsbergers.org/GroomingReport.html',
+      },
+    ],
+    sourcesChecked: ['r/stevenspass', 'r/SummitAtSnoqualmie', 'blog.stevenspass.com', 'summitatsnoqualmie.com', 'kongsbergers.org', 'wsdot.com', 'nwac.us'],
+    metrics: { bytesProcessed: 38400, postsScanned: 24, durationSec: 9.4, promptTokens: 4820, outputTokens: 610 },
+  };
+
+  const heliumDemoBriefing = {
+    ...llamaDemoBriefing,
+    generatedAt: new Date(Date.parse(nowIso) - 18 * 60_000).toISOString(),
+    triggerType: 'on_demand',
+    modelKey: 'gemini-helium',
+    model: 'Gemini Helium (Antigravity)',
+    headline: isStorm
+      ? 'Hold off for Monday full-day access or aim for 3 PM Stevens night laps after lot turnover; skip XC until groomers run.'
+      : llamaDemoBriefing.headline,
+    metrics: { bytesProcessed: 38400, postsScanned: 24, durationSec: 6.2, promptTokens: 4910, outputTokens: 540 },
+  };
+
   const intelData = {
     kvConfigured: true,
     triggerEnabled: true,
-    briefing: {
-      schemaVersion: 1,
-      generatedAt: new Date(Date.parse(nowIso) - 42 * 60_000).toISOString(),
-      triggerType: 'scheduled_daily',
-      model: 'flash (remote Antigravity skill)',
-      headline: isStorm
-        ? 'Big storm cycle: Stevens Select Pass night-only (3 PM+) with backside patrol hold; Snoqualmie opens West tomorrow.'
-        : isMon
-          ? 'Prime Off-Peak Monday: firm groomers at both resorts + freshly set Cabin Creek & Erling Stordahl corduroy.'
-          : 'Warm rain event + MLK Day blackout — skip XC (icy/washed out) and check upper-mountain snow levels.',
-      tripSanityCheck: isStorm
-        ? 'Your Monday off-day looks cleaner & less crowded with full Select/Off-Peak all-day access — only hit tonight (3 PM+) at Stevens if you want deep frontside storm laps and don’t mind slow US-2 traffic.'
-        : isMon
-          ? 'Both Select and Off-Peak passes scan all day today with zero holiday blackout. Alpine Ski or Skate XC are the standout picks.'
-          : 'Heads up: MLK Monday blocks 9 AM–3 PM on both Select & Off-Peak passes, AND heavy rain hit Sno-Park elevations. Shift your weekday off to Friday when colder snow returns.',
-      redditIssues: isStorm
-        ? [
-            {
-              spotId: 'stevens',
-              severity: 'high',
-              title: 'r/stevenspass: Lot A & G filled by 8:40 AM; Hogsback delayed 35m',
-              summary: 'Multiple riders report parking turnover starts around 1:30–2:30 PM — ideal timing for 3 PM Select Pass arrival.',
-              subreddit: 'r/stevenspass',
-              postedAgo: '1h ago',
-              url: 'https://www.reddit.com/r/stevenspass/new/',
-            },
-            {
-              spotId: 'snoqualmie',
-              severity: 'medium',
-              title: 'r/SummitAtSnoqualmie: Crews digging out Summit West chairs for Sun opening',
-              summary: 'Confirmed Pacific Crest & Little Thunder targeted for 9 AM Sunday; Central & Alpental still building base.',
-              subreddit: 'r/SummitAtSnoqualmie',
-              postedAgo: '2h ago',
-              url: 'https://www.reddit.com/r/SummitAtSnoqualmie/',
-            },
-          ]
-        : [
-            {
-              spotId: 'stevens',
-              severity: 'low',
-              title: 'r/stevenspass: Smooth Monday morning, walk-on Skyline & Brooks',
-              summary: 'Riders report zero lift lines and fast chalky groomers across frontside and Mill Valley.',
-              subreddit: 'r/stevenspass',
-              postedAgo: '45m ago',
-              url: 'https://www.reddit.com/r/stevenspass/new/',
-            },
-          ],
-      resortBlogs: [
-        {
-          spotId: 'stevens',
-          headline: 'Stevens Pass Weather & Patrol Report',
-          takeaway: isStorm
-            ? '16" new snow; frontside spinning, backside on patrol hold pending stability checks.'
-            : 'Cold groomed surfaces across 12/14 lifts; check wind forecast before afternoon backside laps.',
-          url: 'https://www.stevenspass.com/the-mountain/mountain-conditions/weather-report.aspx',
-        },
-        {
-          spotId: 'snoqualmie',
-          headline: 'Summit at Snoqualmie Daily Report',
-          takeaway: isStorm
-            ? '12" in 12h; opening day tomorrow at Summit West (9 AM–4 PM).'
-            : 'West, Central & Alpental open with groomed runs; check area hours before evening sessions.',
-          url: 'https://www.summitatsnoqualmie.com/mountain-report',
-        },
-      ],
-      xcVerdicts: [
-        {
-          area: 'Cabin Creek & Erling Stordahl (Crystal Springs)',
-          verdict: isMon ? 'Go · Skate & Classic' : isRain ? 'Skip · Washed Out / Icy' : 'Caution · No Grooming',
-          summary: isMon
-            ? 'Freshly groomed skate corduroy & classic tracks on lower trails + Trollhaugen.'
-            : isRain
-              ? 'Rain washed out lower tracks and refroze ruts — wait for next refresh.'
-              : 'Wet heavy snow paused morning grooming — skip skate, classic only if touring.',
-          url: 'https://www.kongsbergers.org/GroomingReport.html',
-        },
-      ],
-      sourcesChecked: ['r/stevenspass', 'r/SummitAtSnoqualmie', 'stevenspass.com', 'summitatsnoqualmie.com', 'kongsbergers.org', 'wsdot.com'],
-      metrics: { bytesProcessed: 38400, postsScanned: 24, durationSec: 9.4, promptTokens: 5200, outputTokens: 610 },
+    defaultModel: 'llama-3.3-70b',
+    models: [
+      { key: 'llama-3.3-70b', label: 'Llama 3.3 70B', shortLabel: 'Llama 3.3', provider: 'workers_ai', canTrigger: true, canSchedule: true, isDefault: true, hasCached: true, generatedAt: llamaDemoBriefing.generatedAt, cooldownRemainingSec: 0, canTriggerNow: true, note: 'Meta 70B fast instruct · Cloudflare Workers AI (Free)' },
+      { key: 'gpt-oss-120b', label: 'GPT-OSS 120B', shortLabel: 'GPT-OSS 120B', provider: 'workers_ai', canTrigger: true, canSchedule: true, isDefault: false, hasCached: false, generatedAt: null, cooldownRemainingSec: 0, canTriggerNow: true, note: 'OpenAI 120B open reasoning · Cloudflare Workers AI (Free)' },
+      { key: 'gemma-4-26b', label: 'Gemma 4 26B', shortLabel: 'Gemma 4 26B', provider: 'workers_ai', canTrigger: true, canSchedule: true, isDefault: false, hasCached: false, generatedAt: null, cooldownRemainingSec: 0, canTriggerNow: true, note: 'Google Gemini-derived open reasoning · Cloudflare Workers AI (Free)' },
+      { key: 'qwen3.8-27b', label: 'Qwen 3.8 27B', shortLabel: 'Qwen 3.8 27B', provider: 'workers_ai', canTrigger: true, canSchedule: true, isDefault: false, hasCached: false, generatedAt: null, cooldownRemainingSec: 0, canTriggerNow: true, note: 'Alibaba 27B reasoning · Cloudflare Workers AI (Free)' },
+      { key: 'gemini-helium', label: 'Gemini Helium', shortLabel: 'Gemini Helium', provider: 'antigravity', canTrigger: false, canSchedule: false, isDefault: false, hasCached: true, generatedAt: heliumDemoBriefing.generatedAt, cooldownRemainingSec: 0, canTriggerNow: false, note: 'Antigravity model · runs via snow-intel-briefing skill' },
+    ],
+    briefingsByModel: {
+      'llama-3.3-70b': llamaDemoBriefing,
+      'gemini-helium': heliumDemoBriefing,
     },
+    briefing: llamaDemoBriefing,
     stats: {
       today: nowIso.slice(0, 10),
-      runsToday: 1,
-      onDemandToday: 0,
-      dailyOnDemandCap: 6,
-      dailyTotalCap: 7,
+      runsToday: 2,
+      onDemandToday: 1,
+      dailyOnDemandCap: 12,
+      dailyTotalCap: 13,
       runsLast7d: 8,
       rateLimitedCount: 0,
       totalBytes7d: 294100,

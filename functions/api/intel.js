@@ -2,6 +2,7 @@ import { jsonResponse } from './_lib.js';
 import {
   readIntelState,
   summarizeStats,
+  buildModelsPayload,
   validateAndSanitizeBriefing,
   saveUploadedBriefing,
 } from './_intel-store.js';
@@ -12,8 +13,11 @@ export async function onRequestGet({ env }) {
     {
       kvConfigured: state.kvConfigured,
       triggerEnabled: state.triggerEnabled,
+      defaultModel: state.defaultModel,
+      models: buildModelsPayload(state),
+      briefingsByModel: state.briefingsByModel,
       briefing: state.briefing,
-      stats: summarizeStats(state.stats, state.pending),
+      stats: summarizeStats(state.stats, state.pending, Date.now(), state.defaultModel),
     },
     { cacheSeconds: 0 }
   );
@@ -48,5 +52,16 @@ export async function onRequestPost({ request, env }) {
   if (!saved.ok) {
     return jsonResponse({ error: saved.error }, { status: saved.status, cacheSeconds: 0 });
   }
-  return jsonResponse({ ok: true, briefing: saved.briefing, stats: saved.summary }, { cacheSeconds: 0 });
+  return jsonResponse(
+    {
+      ok: true,
+      modelKey: saved.modelKey,
+      defaultModel: saved.defaultModel,
+      models: saved.models,
+      briefingsByModel: saved.briefingsByModel,
+      briefing: saved.briefing,
+      stats: saved.summary,
+    },
+    { cacheSeconds: 0 }
+  );
 }
