@@ -447,13 +447,23 @@ async function probeBrownriceCamHealth(cam) {
     streamNotice: reason || 'Live stream offline upstream · showing last snapshot',
   });
   try {
-    const embedRes = await fetchWithTimeout(cam.embedUrl, { headers: { 'user-agent': BROWSER_UA } }, 2800);
+    const embedRes = await fetchWithTimeout(cam.embedUrl, { headers: { 'user-agent': BROWSER_UA } }, 2500);
     if (!embedRes.ok) return degrade('Live stream embed unavailable · showing last snapshot');
     const html = await embedRes.text();
-    const m3u8Match = html.match(/https:\/\/[^"'\\\s]+\.m3u8[^"'\\\s]*/i);
-    if (!m3u8Match) return cam;
+    let m3u8Url = (html.match(/https:\/\/[^"'\\\s]+\.m3u8[^"'\\\s]*/i) || [])[0] || '';
+    if (!m3u8Url) {
+      // Brownrice embed HTML delegates to a tiny 2nd-hop loader script (e.g. live4.brownrice.com/?sn=...)
+      const scriptMatch = html.match(/src=["'](https:\/\/[^"']*brownrice\.com\/\?[^"']+)["']/i);
+      if (scriptMatch) {
+        const scriptRes = await fetchWithTimeout(scriptMatch[1], { headers: { 'user-agent': BROWSER_UA } }, 2500);
+        if (!scriptRes.ok) return degrade('Live stream loader unavailable · showing last snapshot');
+        const jsText = await scriptRes.text();
+        m3u8Url = (jsText.match(/https:\/\/[^"'\\\s]+\.m3u8[^"'\\\s]*/i) || [])[0] || '';
+      }
+    }
+    if (!m3u8Url) return cam;
     // Check both HLS availability (404) AND valid browser TLS certificate chain (streamer3/streamer8 missing intermediate)
-    const hlsRes = await fetchWithTimeout(m3u8Match[0], { headers: { 'user-agent': BROWSER_UA } }, 2800);
+    const hlsRes = await fetchWithTimeout(m3u8Url, { headers: { 'user-agent': BROWSER_UA } }, 2500);
     if (!hlsRes.ok) {
       return degrade(`Live stream offline upstream (HTTP ${hlsRes.status}) · showing last snapshot`);
     }
@@ -467,7 +477,7 @@ export async function onRequestGet({ request, waitUntil }) {
   return withEdgeCache(
     request,
     waitUntil,
-    'https://cache.pnw-snow.internal/api/resorts/v4',
+    'https://cache.pnw-snow.internal/api/resorts/v5',
     180,
     async () => {
       const [
