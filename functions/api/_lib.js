@@ -34,7 +34,8 @@ export async function withEdgeCache(request, waitUntil, cacheKeyUrl, ttlSeconds,
 
   const response = await producer();
   if (edgeCache && ttlSeconds > 0 && response && response.ok) {
-    const overrideTtl = Number(response.headers.get('x-cache-ttl'));
+    const rawOverride = response.headers.get('x-cache-ttl');
+    const overrideTtl = rawOverride !== null ? Number(rawOverride) : NaN;
     const effectiveTtl = Number.isFinite(overrideTtl) && overrideTtl >= 0 ? overrideTtl : ttlSeconds;
     if (effectiveTtl > 0) {
       const toStore = response.clone();
