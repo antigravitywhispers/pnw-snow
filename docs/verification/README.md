@@ -71,10 +71,18 @@ Running `scripts/verify-cross-validate.py` against the **old** live deploy (befo
 - ![Live Desktop History](screenshots/live_desktop_history.png)
 - ![Live Desktop Plan](screenshots/live_desktop_plan.png)
 - ![Live Desktop Drive](screenshots/live_desktop_drive.png)
+- ![Live Desktop AI 6-Model Switcher](screenshots/live_desktop_ai_briefing.png)
+- ![Live Desktop AI Side-by-Side Compare](screenshots/live_desktop_ai_compare.png)
+- ![Live Mobile AI Switcher Dusk](screenshots/live_mobile_ai_switcher_dusk.png)
 
 ---
 
-## 5. Re-Running All Verification Stages
+## 5. AI Briefing Quality Rubric & 6-Model Benchmark
+See **[ai-briefing-rubric.md](ai-briefing-rubric.md)** for the full 100-point snow intelligence rubric, blind evaluation protocol, head-to-head **Gemini Neon (XHigh) vs. Gemini Helium (XHigh)** audit, 6-model leaderboard, and Dec 1 – Apr 30 seasonal scheduling policy.
+
+---
+
+## 6. Re-Running All Verification Stages
 ```bash
 # Stage 1 (Unit/Parser) + Stage 2 (Offline ?demo=1 UI + 30m SWR cache test)
 python3 scripts/verify-local.py
