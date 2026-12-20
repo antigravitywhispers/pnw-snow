@@ -31,7 +31,7 @@ import {
 import { sanitizeRedditCachePayload } from '../functions/api/intel/reddit-cache.js';
 import { parseWsdotPassReports, parseWsdotCamsAndWeather } from '../functions/api/drive.js';
 import { parseOpenMeteoForecast } from '../functions/api/forecast.js';
-import { isAllowedCamUrl } from '../functions/api/cam-proxy.js';
+import { isAllowedCamUrl, sniffImageContentType } from '../functions/api/cam-proxy.js';
 import {
   validateAndSanitizeBriefing,
   recordTriggerRequest,
@@ -202,15 +202,25 @@ export const TEST_CASES = [
     },
   },
   {
-    // Verify WSDOT traction rules map accurately to the Mazda CX-50 (AWD + snow tires + chains in back).
-    name: 'evaluateDriveStatus tailors WSDOT traction badges for Mazda CX-50 AWD + snow tires',
+    // Verify WSDOT road/chain restriction badges report clean restrictions without vehicle-specific callouts.
+    name: 'evaluateDriveStatus reports clean WSDOT road and chain restrictions',
     async fn() {
-      const awdClears = evaluateDriveStatus(
+      const awdExempt = evaluateDriveStatus(
         { eastbound: 'Chains required on all vehicles except all wheel drive.', roadCondition: 'Compact snow' },
         [],
         []
       );
-      assertEqual(awdClears.level, 'green', 'CX-50 AWD clears chains-except-AWD');
+      assertEqual(awdExempt.level, 'yellow', 'chains-except-AWD triggers yellow restriction badge');
+      assertEqual(awdExempt.badge, 'Chains Required (Except AWD)');
+      assertEqual(awdExempt.hasRestriction, true);
+
+      const noRestr = evaluateDriveStatus(
+        { eastbound: 'No restrictions.', roadCondition: 'Bare and dry' },
+        [],
+        []
+      );
+      assertEqual(noRestr.level, 'green', 'no restrictions triggers green');
+      assertEqual(noRestr.hasRestriction, false);
 
       const chainsAll = evaluateDriveStatus(
         { eastbound: 'Chains required on all vehicles.', roadCondition: 'Heavy snow' },
@@ -232,7 +242,7 @@ export const TEST_CASES = [
         [{ road: 'I-90', roadClosedFlag: 0, headline: 'The eastbound I-90 off-ramp to Factoria Blvd will be closed overnight.' }],
         []
       );
-      assertEqual(rampOnly.level, 'green', 'off-ramp construction notice should not flag pass closed');
+      assertEqual(rampOnly.level, 'yellow', 'traction advised with off-ramp notice should not flag pass closed');
     },
   },
   {
@@ -410,15 +420,27 @@ export const TEST_CASES = [
       assertEqual(passes.stevens.elevationFt, 4061);
 
       const ws = parseWsdotCamsAndWeather(
-        { features: [{ attributes: { OBJECTID: 1, CameraTitle: 'I-90 at MP 52: Snoqualmie Summit', ImageURL: 'https://images.wsdot.wa.gov/sc/090VC05200.jpg' }, geometry: { x: -121.4, y: 47.4 } }] },
+        {
+          features: [
+            { attributes: { OBJECTID: 1, CameraTitle: 'I-90 at MP 52: Snoqualmie Summit', ImageURL: 'https://images.wsdot.wa.gov/sc/090VC05200.jpg' }, geometry: { x: -121.4, y: 47.4 } },
+            { attributes: { OBJECTID: 2, CameraTitle: 'Easton Airport', ImageURL: 'https://images.wsdot.wa.gov/airports/EastonW.jpg' }, geometry: { x: -121.18, y: 47.25 } },
+            { attributes: { OBJECTID: 3, CameraTitle: 'US 2 at MP 64.6: East Stevens Pass Summit', ImageURL: 'https://images.wsdot.wa.gov/nc/002vc06458.jpg' }, geometry: { x: -121.08, y: 47.74 } },
+            { attributes: { OBJECTID: 4, CameraTitle: 'I-90 At MP 62.97 Stampede Pass Exit 62', ImageURL: 'https://images.wsdot.wa.gov/SC/090vc06297.jpg' }, geometry: { x: -121.3, y: 47.3 } },
+          ],
+        },
         { features: [{ attributes: { OBJECTID: 2, WeatherStationDescription: 'Stampede Pass', TemperatureFarhenheit: '27', WindSpeed: '6' } }] }
       );
-      assertEqual(ws.cams.length, 1);
+      assertEqual(ws.cams.length, 3, 'excludes dead Easton Airport placeholder while keeping live US-2 + I-90 cams');
+      assertEqual(ws.cams.some((c) => /Easton/i.test(c.title)), false, 'Easton Airport must be excluded');
+      assertEqual(ws.cams.some((c) => c.corridor === 'US-2'), true, 'US-2 East Stevens Pass Summit included');
       assertEqual(ws.weatherStations[0].tempF, 27, 'handles WSDOT TemperatureFarhenheit typo');
 
       assertEqual(isAllowedCamUrl('https://images.wsdot.wa.gov/sc/090VC05200.jpg'), true);
       assertEqual(isAllowedCamUrl('https://evil.example.com/ssrf.jpg'), false);
       assertEqual(isAllowedCamUrl('http://images.wsdot.wa.gov/insecure.jpg'), false);
+      assertEqual(sniffImageContentType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), 'image/jpeg', 'sniffs JPEG magic bytes');
+      assertEqual(sniffImageContentType(new Uint8Array([0x89, 0x50, 0x4e, 0x47])), 'image/png', 'sniffs PNG magic bytes');
+      assertEqual(sniffImageContentType(new Uint8Array([0x3c, 0x68, 0x74, 0x6d])), null, 'rejects HTML payload');
 
       // Verify Open-Meteo freezing_level_height does not double-convert ft -> ft
       const fcFt = parseOpenMeteoForecast({

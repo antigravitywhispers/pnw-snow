@@ -504,6 +504,12 @@ a:hover {
   font-size: 0.8rem;
 }
 
+.cam-footer .chip-row {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
 .cam-title {
   font-weight: 700;
   min-width: 0;
@@ -685,6 +691,12 @@ a:hover {
   cursor: pointer;
 }
 
+.mobile-tabbar button svg {
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+
 .mobile-tabbar button .tab-ico {
   font-size: 1.05rem;
   line-height: 1;
@@ -845,6 +857,251 @@ a:hover {
 .intel-compare-card.is-default {
   border-color: var(--accent);
 }
+
+/* Map Topographic Backdrop Theme Tokens */
+:root {
+  --map-land: #eef3ee;
+  --map-water: #cbe6f5;
+  --map-foothill: #dfe9dc;
+  --map-alpine: #cfdce6;
+  --map-crest-snow: #e8f1f8;
+  --map-contour: rgba(71, 85, 105, 0.22);
+  --map-river: rgba(56, 189, 248, 0.45);
+  --map-peak: rgba(51, 65, 85, 0.35);
+}
+
+[data-theme='dark'] {
+  --map-land: #101c24;
+  --map-water: #0b2b3d;
+  --map-foothill: #13252a;
+  --map-alpine: #1a2d3a;
+  --map-crest-snow: #243b4d;
+  --map-contour: rgba(148, 163, 184, 0.2);
+  --map-river: rgba(56, 189, 248, 0.3);
+  --map-peak: rgba(148, 163, 184, 0.35);
+}
+
+/* At-a-Glance Visual Snow & Status Matrix (Now Tab) */
+.glance-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.glance-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.glance-row:hover {
+  border-color: var(--accent);
+}
+
+.glance-row.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.status-glyph {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1rem;
+  font-weight: 900;
+  flex-shrink: 0;
+}
+
+.status-glyph.ok {
+  background: var(--green-bg);
+  color: var(--green);
+  border: 1.5px solid var(--green);
+}
+
+.status-glyph.warn {
+  background: var(--orange-bg);
+  color: var(--orange);
+  border: 1.5px solid var(--orange);
+}
+
+.status-glyph.bad {
+  background: var(--red-bg);
+  color: var(--red);
+  border: 1.5px solid var(--red);
+}
+
+.glance-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.snow-stack-track {
+  position: relative;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  display: flex;
+  margin-top: 6px;
+}
+
+.snow-seg {
+  height: 100%;
+  min-width: 0;
+}
+
+.snow-seg-base { background: #94a3b8; }
+.snow-seg-48h  { background: #3b82f6; }
+.snow-seg-24h  { background: #0ea5e9; }
+.snow-seg-12h  { background: #22d3ee; }
+
+[data-theme='dark'] .snow-seg-base { background: #475569; }
+
+.snow-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.72rem;
+  color: var(--muted);
+  align-items: center;
+}
+
+.snow-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: -1px;
+}
+
+/* Now Location Sub-Tabs (Stevens | Snoqualmie | Cross Country) */
+.now-subtabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 5px;
+  margin-bottom: 12px;
+}
+
+.now-subtab-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 9px;
+  padding: 8px 6px;
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.now-subtab-btn.active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+[data-theme='dark'] .now-subtab-btn.active {
+  color: #071b24;
+}
+
+.now-subtab-sub {
+  font-size: 0.68rem;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+/* Visually Distinct Webcam Groupings */
+.cam-group {
+  border-radius: 14px;
+  padding: 12px;
+  margin-bottom: 14px;
+  border: 1px solid var(--border);
+}
+
+.cam-group:last-child {
+  margin-bottom: 0;
+}
+
+.cam-group-stevens {
+  background: rgba(14, 165, 233, 0.08);
+  border-color: rgba(14, 165, 233, 0.34);
+}
+
+.cam-group-snoqualmie {
+  background: rgba(99, 102, 241, 0.08);
+  border-color: rgba(99, 102, 241, 0.34);
+}
+
+.cam-group-xc {
+  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.34);
+}
+
+[data-theme='dark'] .cam-group-stevens {
+  background: rgba(14, 165, 233, 0.11);
+  border-color: rgba(56, 189, 248, 0.32);
+}
+
+[data-theme='dark'] .cam-group-snoqualmie {
+  background: rgba(99, 102, 241, 0.12);
+  border-color: rgba(129, 140, 248, 0.32);
+}
+
+[data-theme='dark'] .cam-group-xc {
+  background: rgba(16, 185, 129, 0.11);
+  border-color: rgba(52, 211, 153, 0.32);
+}
+
+.cam-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.cam-group-title {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.cam-group-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.cam-group-stevens .cam-group-dot { background: #0284c7; }
+.cam-group-snoqualmie .cam-group-dot { background: #6366f1; }
+.cam-group-xc .cam-group-dot { background: #059669; }
 
 /* Responsive Desktop Layout */
 @media (min-width: 720px) {

@@ -135,28 +135,51 @@ def main():
         print("=== 1. CAPTURING LIVE APP STATE ===")
         client.cmd("WebDriver:Navigate", {"url": f"{base}/"})
         for _ in range(40):
-            if js("return document.querySelectorAll('#tab-now .spot-tile').length >= 5;"):
+            if js("return document.querySelectorAll('#tab-now .glance-row').length >= 3;"):
                 break
             time.sleep(0.3)
         time.sleep(3.0)
 
-        js("document.getElementById('now-featured-cams-grid')?.scrollIntoView({block:'center'});")
+        # Sub-tab 1: Stevens Pass (default)
+        js("document.querySelector('[data-now-subtab=\"stevens\"]')?.click();")
         time.sleep(1.5)
+        js("document.getElementById('now-subtab-cams-grid')?.scrollIntoView({block:'center'});")
+        time.sleep(1.0)
         app_cams_shot = shot("01_app_featured_cams")
 
-        app_now = js("""
-          const tiles = [...document.querySelectorAll('#tab-now .spot-tile')].map(t => t.innerText.replace(/\\s+/g, ' ').trim());
-          const cams = [...document.querySelectorAll('#now-featured-cams-grid iframe')].map(f => ({ src: f.src, title: f.title }));
-          const snoqBlog = document.querySelector('[data-blog="snoqualmie"]')?.innerText || document.querySelectorAll('#tab-now .prose-box')[0]?.innerText || '';
-          const stevensBlog = document.querySelector('[data-blog="stevens"]')?.innerText || document.querySelectorAll('#tab-now .prose-box')[1]?.innerText || '';
-          const kongsBox = document.querySelector('[data-blog="kongsbergers"]')?.innerText || document.querySelectorAll('#tab-now .prose-box')[2]?.innerText || '';
-          const fullNowText = document.querySelector('#tab-now')?.innerText || '';
-          return { tiles, cams, snoqBlog, stevensBlog, kongsBox, fullNowText };
+        stevens_data = js("""
+          const iframes = [...document.querySelectorAll('#now-subtab-cams-grid iframe')].map(f => ({ src: f.src, title: f.title }));
+          const embedUrls = [...document.querySelectorAll('#now-subtab-cams-grid [data-embed-url]')].map(el => el.dataset.embedUrl).filter(Boolean);
+          const stevensBlog = document.querySelector('[data-blog="stevens"]')?.innerText || '';
+          return { iframes, embedUrls, stevensBlog };
+        """)
+        js("document.querySelector('[data-blog=\"stevens\"]')?.scrollIntoView({block:'center'});")
+        time.sleep(0.5)
+        app_blogs_shot = shot("02_app_blogs_and_grooming")
+
+        # Sub-tab 2: Snoqualmie
+        js("document.querySelector('[data-now-subtab=\"snoqualmie\"]')?.click();")
+        time.sleep(1.0)
+        snoq_blog = js("return document.querySelector('[data-blog=\"snoqualmie\"]')?.innerText || '';")
+
+        # Sub-tab 3: Cross Country (Kongsbergers)
+        js("document.querySelector('[data-now-subtab=\"xc\"]')?.click();")
+        time.sleep(1.0)
+        xc_data = js("""
+          return {
+            kongsBox: document.querySelector('[data-blog="kongsbergers"]')?.innerText || '',
+            xcText: document.querySelector('#now-subtab-panel')?.innerText || '',
+          };
         """)
 
-        js("(document.querySelector('[data-blog=\"stevens\"]') || document.querySelector('#tab-now .prose-box'))?.scrollIntoView({block:'center'});")
-        time.sleep(0.6)
-        app_blogs_shot = shot("02_app_blogs_and_grooming")
+        app_now = {
+            "cams": stevens_data["iframes"],
+            "embedUrls": stevens_data["embedUrls"],
+            "stevensBlog": stevens_data["stevensBlog"],
+            "snoqBlog": snoq_blog,
+            "kongsBox": xc_data["kongsBox"],
+            "fullNowText": xc_data["xcText"],
+        }
 
         js("document.querySelector('.desktop-nav [data-tab=\"drive\"]')?.click();")
         time.sleep(1.2)
@@ -232,13 +255,16 @@ def main():
                 "sourceUrl": src_url,
             })
 
-        # Check 1: Stevens live Brownrice stream matches stevenspass.com
-        app_stevens_embed = next((c["src"] for c in app_now["cams"] if "brownrice" in c["src"]), "")
+        # Check 1: Stevens Brownrice cam matches stevenspass.com (either live iframe OR snapshot fallback when Brownrice HLS is down upstream)
+        app_stevens_embed = (
+            next((c["src"] for c in app_now["cams"] if "brownrice" in c["src"]), "")
+            or next((u for u in app_now.get("embedUrls", []) if "brownrice" in u), "")
+        )
         stevens_cam_ok = bool(app_stevens_embed) and app_stevens_embed in src_stevens_cams
         add_check(
             "Stevens Pass Live Courtyard Cam",
             stevens_cam_ok,
-            f"app embed='{app_stevens_embed or 'MISSING (stale still)'}' matched against {len(src_stevens_cams)} live streams on stevenspass.com",
+            f"app official Brownrice url='{app_stevens_embed or 'MISSING'}' (live iframes={len(app_now['cams'])}) matched against {len(src_stevens_cams)} streams on stevenspass.com",
             app_cams_shot,
             src_stevens_cams_shot,
             "https://www.stevenspass.com/the-mountain/mountain-conditions/mountain-cams.aspx",

@@ -2,7 +2,6 @@ import {
   SPOTS,
   SPOT_MAP,
   FORECAST_MODELS,
-  VEHICLE_PROFILE,
   evaluatePassAccess,
   getNextBlackoutDate,
   evaluateClosureAlert,
@@ -34,6 +33,8 @@ import {
 } from './charts.js';
 
 const CAM_STALE_MS = 5 * 60 * 1000; // Strictly > 5 minutes -> red stale badge
+const CAM_IMAGE_CACHE_TTL_MS = 60 * 60 * 1000; // Up to 1 hour instant cached frame + async live refresh
+const CAM_IMAGE_CACHE_NAME = 'pnw-snow-cams-v1';
 const CAM_AUTO_REFRESH_MS = 2 * 60 * 1000;
 const CACHE_STORAGE_KEY = 'pnw_snow_cache_v1';
 
@@ -54,6 +55,7 @@ const state = {
   theme: localStorage.getItem('pnw_snow_theme') || 'light',
   demoScenario: urlParams.get('scenario') || 'powder_weekend',
   selectedSpotId: 'stevens',
+  nowSubTab: 'stevens', // 'stevens' | 'snoqualmie' | 'xc'
   forecastSpotId: 'stevens',
   driveDestId: 'stevens',
   camFilter: 'all',
@@ -138,18 +140,77 @@ function getAllCams() {
   ];
 }
 
-function getFeaturedCams() {
-  // Wait for /api/resorts before mounting featured cams so we don't briefly fetch throwaway WSDOT stills
-  // while the real Snoqualmie CamStreamer + Stevens Brownrice streams arrive ~100ms later.
+function getCamsForSubTab(subTab) {
   if (!state.data.resorts && state.refreshingLive) return [];
   const all = getAllCams();
-  const snoq =
-    all.find((c) => c.spotId === 'snoqualmie' && c.featuredGroup === 'snoqualmie') ||
-    all.find((c) => c.spotId === 'snoqualmie');
-  const stev =
-    all.find((c) => c.spotId === 'stevens' && c.featuredGroup === 'stevens') ||
-    all.find((c) => c.spotId === 'stevens');
-  return [snoq, stev].filter(Boolean);
+  if (subTab === 'stevens') {
+    const embeds = all.filter((c) => c.spotId === 'stevens' && c.kind === 'embed');
+    if (embeds.length) return embeds.slice(0, 2);
+    // If Brownrice live streams are currently offline upstream, pair the Courtyard snapshot with a live US-2 Summit cam
+    const resortSnaps = all.filter((c) => c.spotId === 'stevens' && c.streamOffline);
+    const liveWsdot = all.filter((c) => c.spotId === 'stevens' && c.kind === 'image' && !c.streamOffline);
+    if (resortSnaps.length && liveWsdot.length) return [resortSnaps[0], liveWsdot[0]];
+    return all.filter((c) => c.spotId === 'stevens').slice(0, 2);
+  }
+  if (subTab === 'snoqualmie') {
+    const embeds = all.filter((c) => c.spotId === 'snoqualmie' && c.kind === 'embed');
+    const imgs = all.filter((c) => c.spotId === 'snoqualmie' && c.kind === 'image');
+    return embeds.length ? embeds.slice(0, 2) : imgs.slice(0, 2);
+  }
+  // Cross Country: Stampede Pass / Cabin Creek, Hyak, or I-90 pass cams
+  const xcCams = all.filter((c) => c.spotId === 'cabin_creek' || c.spotId === 'crystal_springs' || c.spotId === 'hyak');
+  return xcCams.length ? xcCams.slice(0, 2) : all.filter((c) => c.spotId === 'snoqualmie' && c.kind === 'image').slice(0, 2);
+}
+
+async function readCachedCamBlob(cacheKeyUrl) {
+  if (typeof caches === 'undefined') return null;
+  try {
+    const cache = await caches.open(CAM_IMAGE_CACHE_NAME);
+    const match = await cache.match(cacheKeyUrl);
+    if (!match) return null;
+    const cachedAtMs = Number(match.headers.get('x-cached-at-ms')) || 0;
+    if (!cachedAtMs || Date.now() - cachedAtMs > CAM_IMAGE_CACHE_TTL_MS) {
+      cache.delete(cacheKeyUrl).catch(() => {});
+      return null;
+    }
+    const blob = await match.blob();
+    if (!blob || blob.size < 200) return null;
+    const upstreamLastModMs = Number(match.headers.get('x-upstream-last-mod-ms')) || null;
+    return { blob, cachedAtMs, upstreamLastModMs };
+  } catch {
+    return null;
+  }
+}
+
+async function writeCachedCamBlob(cacheKeyUrl, blob, contentType, cachedAtMs, upstreamLastModMs = null) {
+  if (typeof caches === 'undefined' || !blob || blob.size < 200) return;
+  try {
+    const cache = await caches.open(CAM_IMAGE_CACHE_NAME);
+    const headers = {
+      'content-type': contentType || 'image/jpeg',
+      'x-cached-at-ms': String(cachedAtMs),
+    };
+    if (upstreamLastModMs) headers['x-upstream-last-mod-ms'] = String(upstreamLastModMs);
+    const resp = new Response(blob, { headers });
+    await cache.put(cacheKeyUrl, resp);
+  } catch {}
+}
+
+function setEntryBlobSrc(entry, blob, fetchedAtMs, fromCache, upstreamLastModMs = null) {
+  const prevBlobUrl = entry.objectUrl || null;
+  const nextUrl = URL.createObjectURL(blob);
+  entry.objectUrl = nextUrl;
+  entry.currentSrc = nextUrl;
+  entry.fetchedAtMs = fetchedAtMs;
+  entry.upstreamLastModMs = upstreamLastModMs || entry.upstreamLastModMs || null;
+  entry.fromCache = Boolean(fromCache);
+  entry.failed = false;
+  entry.hasLoadedOnce = true;
+  if (prevBlobUrl && prevBlobUrl !== nextUrl) {
+    setTimeout(() => {
+      try { URL.revokeObjectURL(prevBlobUrl); } catch {}
+    }, 3000);
+  }
 }
 
 function loadCamImage(cam, { force = false, stamp = state.camCacheBust } = {}) {
@@ -158,7 +219,11 @@ function loadCamImage(cam, { force = false, stamp = state.camCacheBust } = {}) {
   if (!entry) {
     entry = {
       currentSrc: null,
+      objectUrl: null,
       fetchedAtMs: null,
+      upstreamLastModMs: null,
+      streamOffline: Boolean(cam.streamOffline),
+      fromCache: false,
       loading: false,
       failed: false,
       hasLoadedOnce: false,
@@ -166,58 +231,114 @@ function loadCamImage(cam, { force = false, stamp = state.camCacheBust } = {}) {
     };
     camImageCache.set(cam.id, entry);
   }
+  entry.streamOffline = Boolean(cam.streamOffline);
   if (!force && entry.lastRequestedStamp === stamp) return;
   if (entry.loading && !force) return;
-  if (entry.hasLoadedOnce && !force && entry.fetchedAtMs && Date.now() - entry.fetchedAtMs < 60_000) {
+  if (entry.hasLoadedOnce && !entry.fromCache && !force && entry.fetchedAtMs && Date.now() - entry.fetchedAtMs < 60_000) {
     entry.lastRequestedStamp = stamp;
     return;
   }
 
   entry.loading = true;
   entry.lastRequestedStamp = stamp;
-  const primaryUrl = cacheBustUrl(cam.imageUrl, stamp);
 
-  const tryUrl = (url, allowFallback) => {
+  // Deterministic demo mode (data: SVG URIs) skips Cache Storage
+  if (cam.imageUrl.startsWith('data:')) {
+    entry.currentSrc = cam.imageUrl;
+    entry.fetchedAtMs = Date.now();
+    entry.fromCache = false;
+    entry.loading = false;
+    entry.failed = false;
+    entry.hasLoadedOnce = true;
+    updateCamElementsInPlace(cam.id);
+    return;
+  }
+
+  const cacheKeyUrl = cam.imageUrl;
+  const fetchBase = cacheBustUrl(cam.imageUrl, stamp);
+  const fetchUrl = force && fetchBase.startsWith('/api/cam-proxy') ? `${fetchBase}&force=1` : fetchBase;
+
+  // 1) Immediately hydrate up-to-1h cached JPEG so cams paint instantly with zero waiting
+  if (!entry.currentSrc) {
+    readCachedCamBlob(cacheKeyUrl).then((cached) => {
+      if (cached && !entry.hasLoadedOnce) {
+        setEntryBlobSrc(entry, cached.blob, cached.cachedAtMs, true, cached.upstreamLastModMs);
+        updateCamElementsInPlace(cam.id);
+      }
+    });
+  }
+
+  // 2) Refresh asynchronously to the latest live frame
+  const fallbackImageLoad = (url) => {
     const loader = new Image();
     loader.onload = () => {
       if (loader.naturalWidth > 0) {
         entry.currentSrc = url;
         entry.fetchedAtMs = Date.now();
+        entry.fromCache = false;
         entry.loading = false;
         entry.failed = false;
         entry.hasLoadedOnce = true;
         updateCamElementsInPlace(cam.id);
-      } else if (allowFallback && cam.fallbackUrl) {
-        tryUrl(cacheBustUrl(cam.fallbackUrl, stamp), false);
       } else {
         entry.loading = false;
-        entry.failed = true;
+        entry.failed = !entry.currentSrc;
         updateCamElementsInPlace(cam.id);
       }
     };
     loader.onerror = () => {
-      if (allowFallback && cam.fallbackUrl && cam.fallbackUrl !== cam.imageUrl) {
-        tryUrl(cacheBustUrl(cam.fallbackUrl, stamp), false);
-      } else {
-        // Keep previous cached image visible if one exists; age naturally turns red > 5m
-        entry.loading = false;
-        entry.failed = true;
-        updateCamElementsInPlace(cam.id);
-      }
+      entry.loading = false;
+      entry.failed = !entry.currentSrc;
+      updateCamElementsInPlace(cam.id);
     };
     loader.src = url;
   };
 
-  tryUrl(primaryUrl, true);
+  fetch(fetchUrl)
+    .then(async (res) => {
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!res.ok || !ct.startsWith('image/')) throw new Error(`HTTP ${res.status}`);
+      const lastModHeader = res.headers.get('x-cam-last-modified') || res.headers.get('last-modified');
+      const parsedLastMod = lastModHeader ? Date.parse(lastModHeader) : NaN;
+      const upstreamLastModMs = Number.isFinite(parsedLastMod) ? parsedLastMod : null;
+      const blob = await res.blob();
+      if (!blob || blob.size < 200) throw new Error('Empty image');
+      const nowMs = Date.now();
+      setEntryBlobSrc(entry, blob, nowMs, false, upstreamLastModMs);
+      entry.loading = false;
+      updateCamElementsInPlace(cam.id);
+      writeCachedCamBlob(cacheKeyUrl, blob, ct, nowMs, upstreamLastModMs);
+    })
+    .catch(() => {
+      if (cam.fallbackUrl && cam.fallbackUrl !== cam.imageUrl) {
+        fallbackImageLoad(cacheBustUrl(cam.fallbackUrl, stamp));
+      } else {
+        // Keep any <1h cached image visible rather than blanking; badge age turns red >5m
+        entry.loading = false;
+        entry.failed = !entry.currentSrc;
+        updateCamElementsInPlace(cam.id);
+      }
+    });
 }
 
 function updateCamElementsInPlace(camId) {
   const entry = camImageCache.get(camId);
   if (!entry) return;
   const now = Date.now();
-  const stale = entry.fetchedAtMs ? now - entry.fetchedAtMs > CAM_STALE_MS : false;
+  const upstreamStale = entry.upstreamLastModMs ? now - entry.upstreamLastModMs > 20 * 60_000 : false;
+  const stale = entry.streamOffline || upstreamStale || (entry.fetchedAtMs ? now - entry.fetchedAtMs > CAM_STALE_MS : false);
   const label = entry.fetchedAtMs
-    ? `Fetched ${fmtClock(entry.fetchedAtMs)} (${fmtAgeText(entry.fetchedAtMs, now)})`
+    ? entry.streamOffline
+      ? entry.fromCache && entry.loading
+        ? `Cached ${fmtAgeText(entry.fetchedAtMs, now)} · Stream offline`
+        : `Stream offline · Last snapshot`
+      : entry.fromCache && entry.loading
+        ? `Cached ${fmtAgeText(entry.fetchedAtMs, now)} · Updating…`
+        : upstreamStale
+          ? `Cam ${fmtClock(entry.upstreamLastModMs)} (${fmtAgeText(entry.upstreamLastModMs, now)})`
+          : entry.fromCache
+            ? `Cached ${fmtClock(entry.fetchedAtMs)} (${fmtAgeText(entry.fetchedAtMs, now)})`
+            : `Fetched ${fmtClock(entry.fetchedAtMs)} (${fmtAgeText(entry.fetchedAtMs, now)})`
     : entry.failed
       ? 'Feed unavailable'
       : 'Loading cam…';
@@ -258,6 +379,12 @@ function buildSpotSnapshot(spot) {
   const currentHour = futureHours[0] || fc?.hours?.[0] || null;
   const resort = spot.type === 'resort' ? resorts[spot.id] : null;
   const snow24In = resort?.snow24In ?? wxHist?.roll24h?.snowIn ?? 0;
+  const snow48In = Math.max(snow24In, resort?.snow48In ?? wxHist?.roll48h?.snowIn ?? snow24In);
+  const past12Cutoff = state.nowMs - 12 * 3600_000;
+  const snow12Raw = (wxHist?.points || [])
+    .filter((p) => p.ts >= past12Cutoff && p.ts <= state.nowMs + 3600_000)
+    .reduce((acc, p) => acc + (Number(p.snowfallIn) || 0), 0);
+  const snow12In = Math.min(snow24In, Math.round(snow12Raw * 10) / 10);
   const rain24In = wxHist?.roll24h?.rainIn ?? 0;
   const baseDepthIn = resort?.baseDepthIn ?? snotel?.latest?.snowDepthIn ?? null;
   const tempF = snotel?.latest?.tempF ?? currentHour?.tempF ?? null;
@@ -314,7 +441,9 @@ function buildSpotSnapshot(spot) {
     ...spot,
     resort,
     snotel,
+    snow12In,
     snow24In,
+    snow48In,
     rain24In,
     baseDepthIn,
     tempF,
@@ -341,13 +470,13 @@ function renderCamCardMarkup(cam) {
     : 'Loading cam…';
 
   if (cam.kind === 'embed') {
-    return `<article class="cam-card">
+    return `<article class="cam-card" data-embed-url="${esc(cam.embedUrl || '')}">
       <div class="cam-media" data-open-lightbox="${esc(cam.id)}">
         <iframe src="${esc(cam.embedUrl)}" title="${esc(cam.title)}" loading="lazy" allowfullscreen></iframe>
         <span class="cam-ts-badge">Live Video Stream</span>
       </div>
       <div class="cam-footer">
-        <span class="cam-title">${esc(cam.title)}</span>
+        <span class="cam-title" title="${esc(cam.title)}">${esc(cam.title)}</span>
         <div class="chip-row">
           <button class="icon-btn" type="button" data-open-lightbox="${esc(cam.id)}">Expand</button>
           <a class="small" href="${esc(cam.sourceUrl)}" target="_blank" rel="noopener noreferrer">Source ↗</a>
@@ -356,19 +485,99 @@ function renderCamCardMarkup(cam) {
     </article>`;
   }
 
-  return `<article class="cam-card">
+  return `<article class="cam-card" ${cam.embedUrl ? `data-embed-url="${esc(cam.embedUrl)}"` : ''}>
     <div class="cam-media" data-open-lightbox="${esc(cam.id)}">
       <img data-cam-img="${esc(cam.id)}" src="${esc(entry?.currentSrc || '')}" alt="${esc(cam.title)}" loading="lazy" />
-      <span class="cam-ts-badge ${stale ? 'stale' : ''}" data-cam-badge="${esc(cam.id)}">${esc(badgeText)}</span>
+      <span class="cam-ts-badge ${stale || cam.streamOffline ? 'stale' : ''}" data-cam-badge="${esc(cam.id)}">${esc(cam.streamOffline ? 'Stream offline · Last snapshot' : badgeText)}</span>
     </div>
     <div class="cam-footer">
-      <span class="cam-title">${esc(cam.title)}</span>
+      <span class="cam-title" title="${esc(cam.title)}">${esc(cam.title)}</span>
       <div class="chip-row">
         <button class="icon-btn" type="button" data-refresh-cam="${esc(cam.id)}" title="Refresh webcam">↻</button>
+        ${cam.streamOffline && cam.embedUrl ? `<a class="small" href="${esc(cam.embedUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(cam.streamNotice || 'Try live stream')}">Stream ↗</a>` : ''}
         <a class="small" href="${esc(cam.sourceUrl)}" target="_blank" rel="noopener noreferrer">Source ↗</a>
       </div>
     </div>
   </article>`;
+}
+
+function computeAtAGlanceStatus(snap) {
+  if (snap.type === 'xc') {
+    const tier = snap.xcGrooming?.tier || snap.pick.tier;
+    if (tier === 'avoid') return { cls: 'bad', glyph: '✕', note: snap.xcGrooming?.verdict || 'Skip XC' };
+    if (tier === 'caution' || tier === 'unknown') return { cls: 'warn', glyph: '!', note: snap.xcGrooming?.verdict || 'Check Report' };
+    return { cls: 'ok', glyph: '✓', note: snap.xcGrooming?.verdict || 'Groomed' };
+  }
+  const cLevel = snap.closure?.level || 'unknown';
+  const isBlocked = snap.pass?.status === 'blackout-no-night';
+  const isNightOnly = snap.pass?.status === 'night-only';
+  if (cLevel === 'red' || snap.pick.tier === 'avoid' || isBlocked) {
+    return {
+      cls: 'bad',
+      glyph: '✕',
+      note: cLevel === 'red' ? snap.closure.chipLabel : isBlocked ? snap.pass.badge : snap.pick.verdict,
+    };
+  }
+  if (cLevel === 'orange' || cLevel === 'yellow' || isNightOnly || snap.pick.tier === 'caution') {
+    const bits = [];
+    if (snap.closure && cLevel !== 'green' && cLevel !== 'unknown') bits.push(snap.closure.chipLabel);
+    if (isNightOnly) bits.push(snap.pass.badge);
+    return { cls: 'warn', glyph: '!', note: bits.join(' · ') || snap.pick.verdict };
+  }
+  return { cls: 'ok', glyph: '✓', note: snap.closure?.chipLabel || 'Open · Good' };
+}
+
+function renderSnowQualityChip(snap) {
+  if (snap.type === 'xc') {
+    const verdict = snap.xcGrooming?.verdict || snap.pick.verdict;
+    const tier = snap.xcGrooming?.tier || snap.pick.tier;
+    return `<span class="badge badge-${esc(tier)}">${esc(verdict)}</span>`;
+  }
+  return `<span class="badge badge-${esc(snap.pick.tier)}">${esc(snap.pick.verdict)}</span>`;
+}
+
+function renderLocationAiExcerpt(subTab, activeBriefing, activeModelLabel) {
+  if (!activeBriefing) return '';
+  let itemsHtml = '';
+  if (subTab === 'xc') {
+    const xcs = activeBriefing.xcVerdicts || [];
+    const red = (activeBriefing.redditIssues || []).filter((i) => i.spotId === 'xc');
+    itemsHtml = [
+      ...xcs.map(
+        (x) => `<div class="pass-box" style="margin-bottom:6px"><strong>${esc(x.area)} — ${esc(x.verdict)}</strong><div class="small">${esc(x.summary)}</div></div>`
+      ),
+      ...red.map(
+        (iss) => `<div class="issue-item ${esc(iss.severity)}"><strong>${esc(iss.title)}</strong> <span class="small muted">${esc(iss.subreddit)} · ${esc(iss.postedAgo)}</span><div class="small">${esc(iss.summary)}</div></div>`
+      ),
+    ].join('');
+  } else {
+    const blogs = (activeBriefing.resortBlogs || []).filter((b) => b.spotId === subTab);
+    const red = (activeBriefing.redditIssues || []).filter((i) => i.spotId === subTab);
+    itemsHtml = [
+      ...blogs.map(
+        (b) => `<div class="pass-box" style="margin-bottom:6px"><strong>${esc(b.headline)}</strong><div class="small">${esc(b.takeaway)}</div></div>`
+      ),
+      ...red.map(
+        (iss) => `<div class="issue-item ${esc(iss.severity)}">
+          <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <strong>${esc(iss.title)}</strong>
+            <span class="small muted">${esc(iss.subreddit)} · ${esc(iss.postedAgo)} ${iss.url ? `<a href="${esc(iss.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>` : ''}</span>
+          </div>
+          <div class="small" style="margin-top:2px">${esc(iss.summary)}</div>
+        </div>`
+      ),
+    ].join('');
+  }
+  if (!itemsHtml) return '';
+  return `<div class="card">
+    <div class="card-header" style="margin-bottom:6px">
+      <div>
+        <h3 class="card-title">AI Evaluation (${esc(subTab === 'stevens' ? 'Stevens Pass' : subTab === 'snoqualmie' ? 'Snoqualmie' : 'Cross Country')})</h3>
+        <p class="card-sub">From ${esc(activeModelLabel || activeBriefing.model)} · <a href="#intel-card">Full multi-model briefing ↓</a></p>
+      </div>
+    </div>
+    ${itemsHtml}
+  </div>`;
 }
 
 // =========================================================================
@@ -379,12 +588,17 @@ function renderNowTab() {
   if (!root) return;
 
   const snapshots = SPOTS.map(buildSpotSnapshot);
-  const selected = snapshots.find((s) => s.id === state.selectedSpotId) || snapshots[0];
   const stevensSnap = snapshots.find((s) => s.id === 'stevens');
   const snoqSnap = snapshots.find((s) => s.id === 'snoqualmie');
-  const featuredCams = getFeaturedCams();
-  const freshness = formatFreshness(selected.updatedIso, 90, state.nowMs);
-  const nwacZone = state.data.resorts?.nwac?.[selected.nwacZone] || null;
+  const cabinSnap = snapshots.find((s) => s.id === 'cabin_creek');
+  const crystalSnap = snapshots.find((s) => s.id === 'crystal_springs');
+  const hyakSnap = snapshots.find((s) => s.id === 'hyak');
+
+  const subTab = ['stevens', 'snoqualmie', 'xc'].includes(state.nowSubTab) ? state.nowSubTab : 'stevens';
+  const activeSnap = subTab === 'stevens' ? stevensSnap : subTab === 'snoqualmie' ? snoqSnap : cabinSnap;
+  const subTabCams = getCamsForSubTab(subTab);
+  const freshness = formatFreshness(activeSnap.updatedIso, 90, state.nowMs);
+  const nwacZone = state.data.resorts?.nwac?.[activeSnap.nwacZone] || null;
   const activeAlerts = [
     ...(state.data.resorts?.alerts?.stevens || []).map((a) => ({ ...a, tag: 'Stevens / US-2' })),
     ...(state.data.resorts?.alerts?.snoqualmie || []).map((a) => ({ ...a, tag: 'Snoqualmie / I-90' })),
@@ -429,222 +643,97 @@ function renderNowTab() {
   const nextStevensPeak = getNextBlackoutDate('stevens', state.nowMs);
   const nextSnoqPeak = getNextBlackoutDate('snoqualmie', state.nowMs);
 
-  root.innerHTML = `
-    <!-- Active Weather / Storm Alerts Strip -->
-    ${
-      uniqueAlerts.length
-        ? `<div class="card" style="border-color: var(--orange); background: var(--orange-bg);">
-            <div class="card-header" style="margin-bottom:4px">
-              <h2 class="card-title">⚠ Active Mountain Weather Alerts</h2>
-              <button class="btn-secondary" type="button" data-jump-tab="drive">Check Drive Impact →</button>
+  // Build 3-location visual At-a-Glance check (Stevens, Snoqualmie, Cabin / Crystal XC)
+  const glanceEntries = [
+    { key: 'stevens', title: 'Stevens Pass', snap: stevensSnap },
+    { key: 'snoqualmie', title: 'Summit at Snoqualmie', snap: snoqSnap },
+    { key: 'xc', title: 'Cabin Creek / Crystal XC', snap: cabinSnap },
+  ];
+  const maxTotalSnow = Math.max(
+    24,
+    ...glanceEntries.map((g) => Math.max(g.snap.baseDepthIn || 0, g.snap.snow48In || 0, g.snap.snow24In || 0))
+  );
+
+  // Location sub-tab specific body
+  const renderSubTabContent = () => {
+    if (subTab === 'stevens') {
+      const pass = stevensSnap.pass;
+      const stevensReport = stevensSnap.resort?.dailyReport;
+      return `
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Stevens Pass — ${esc(stevensSnap.pick.verdict)}</h2>
+              <p class="card-sub">${esc(stevensSnap.pick.reason)}</p>
             </div>
-            ${uniqueAlerts
-              .slice(0, 2)
-              .map(
-                (a) => `<div class="small" style="margin-top:4px"><strong>${esc(a.event)}</strong> (${esc(a.tag)}): ${esc(a.headline)}</div>`
-              )
-              .join('')}
-          </div>`
-        : ''
-    }
-
-    <!-- All-Spots Overview Grid -->
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">All Spots Overview</h2>
-          <p class="card-sub">Tap any resort or I-90 Sno-Park to inspect details · Disciplines tuned to your 5 snow sports</p>
-        </div>
-        <span class="badge badge-${esc(selected.pick.tier)}">${esc(selected.shortName)}: ${esc(selected.pick.primary)}</span>
-      </div>
-
-      <div class="overview-grid">
-        ${snapshots
-          .map((s) => {
-            const closureBadge =
-              s.closure && s.closure.level !== 'unknown'
-                ? `<span class="badge badge-${esc(s.closure.level)}">${esc(s.closure.chipLabel)}</span>`
-                : s.xcGrooming
-                  ? `<span class="badge badge-${esc(s.xcGrooming.tier)}">${esc(s.xcGrooming.verdict)}</span>`
-                  : '';
-            return `<article class="spot-tile ${s.id === selected.id ? 'selected' : ''}" data-select-spot="${esc(s.id)}" tabindex="0" role="button">
-              <div class="spot-tile-top">
-                <div>
-                  <div class="spot-name">${esc(s.shortName)}</div>
-                  <div class="spot-meta">${esc(s.corridor)} · ${s.driveRoute ? `${s.driveRoute.durationMin}m` : `${s.baselineDriveMin}m`}</div>
-                </div>
-                <span class="badge badge-${esc(s.pick.tier)}">${esc(s.pick.primary)}</span>
-              </div>
-              <div class="spot-metrics">
-                <span class="metric-kv">24h: ${esc(fmtSnow(s.snow24In, state.unitSystem))}</span>
-                <span class="metric-kv">Base: ${esc(fmtDepth(s.baseDepthIn, state.unitSystem))}</span>
-                <span class="metric-kv">${esc(fmtTemp(s.tempF, state.unitSystem))}</span>
-              </div>
-              <div class="chip-row" style="margin-top:7px">
-                <span class="badge badge-${esc(s.pass.severity)}">${esc(s.pass.badge)}</span>
-                ${closureBadge}
-              </div>
-            </article>`;
-          })
-          .join('')}
-      </div>
-    </div>
-
-    <!-- Selected Spot Hero Conditions + Pass Reminders -->
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">${esc(selected.name)} — ${esc(selected.pick.verdict)}</h2>
-          <p class="card-sub">${esc(selected.pick.reason)}</p>
-        </div>
-        <div class="chip-row">
-          <span class="badge badge-${esc(selected.pick.tier)}">Pick: ${esc(selected.pick.primary)}${selected.pick.secondary ? ` / ${esc(selected.pick.secondary)}` : ''}</span>
-          ${selected.closure ? `<span class="badge badge-${esc(selected.closure.level)}">${esc(selected.closure.chipLabel)}</span>` : ''}
-        </div>
-      </div>
-
-      <div class="freshness-bar ${freshness.isStale ? 'stale' : ''}">
-        <span>Observed ${esc(freshness.ageText)} · ${esc(freshness.validityText)}${state.cacheStatusText ? ` · <strong>${esc(state.cacheStatusText)}</strong>` : ''}</span>
-        <span>Next 12h snow: <strong>${esc(fmtSnow(selected.next12hSnow, state.unitSystem))}</strong> · Freezing: <strong>${esc(fmtElev(selected.freezingLevelFt, state.unitSystem))}</strong> · <a href="#tab-plan" data-jump-tab="plan">7-Day Plan →</a></span>
-      </div>
-
-      <div class="grid-3" style="margin-top:8px">
-        <div class="pass-box">
-          <div class="small muted">Snow &amp; Temp</div>
-          <div style="font-weight:800;font-size:1.05rem">${esc(fmtSnow(selected.snow24In, state.unitSystem))} <span class="small muted">24h</span> · ${esc(fmtDepth(selected.baseDepthIn, state.unitSystem))} <span class="small muted">base</span></div>
-          <div class="small muted">Temp ${esc(fmtTemp(selected.tempF, state.unitSystem))} · Gusts ${esc(fmtWind(selected.windGustMph, state.unitSystem))}</div>
-        </div>
-        <div class="pass-box">
-          <div class="small muted">${selected.type === 'resort' ? 'Terrain & Closure Alert (≤1♦)' : 'XC Grooming Verdict'}</div>
-          ${
-            selected.closure
-              ? `<div style="font-weight:800">${esc(selected.closure.chipLabel)}</div>
-                 <div class="small muted">${esc(selected.closure.summary)}</div>`
-              : `<div style="font-weight:800">${esc(selected.xcGrooming?.verdict || 'Check Report')}</div>
-                 <div class="small muted">${esc(selected.xcGrooming?.summary || '')}</div>`
-          }
-        </div>
-        <div class="pass-box">
-          <div class="small muted">Drive (${esc(VEHICLE_PROFILE.name)}) &amp; NWAC</div>
-          <div style="font-weight:800">${selected.driveRoute ? `${selected.driveRoute.durationMin} min` : `${selected.baselineDriveMin} min`} · ${esc(selected.driveStatus.badge)}</div>
-          <div class="small muted">${nwacZone ? `NWAC ${esc(nwacZone.zone)}: ${esc(nwacZone.danger.toUpperCase())}` : 'Check NWAC before venturing off-piste'}</div>
-        </div>
-      </div>
-
-      <!-- Pass Hours & Blackout Reminders -->
-      <div class="pass-strip">
-        <div class="pass-box ${esc(stevensSnap.pass.severity)}">
-          <strong>Stevens Select Pass: ${esc(stevensSnap.pass.badge)}</strong>
-          <div class="small">${esc(stevensSnap.pass.reminder)}</div>
-          <div class="small muted" style="margin-top:3px">Next peak 9a–3p restriction: <strong>${esc(nextStevensPeak || 'None remaining')}</strong></div>
-        </div>
-        <div class="pass-box ${esc(snoqSnap.pass.severity)}">
-          <strong>Snoqualmie Off-Peak: ${esc(snoqSnap.pass.badge)}</strong>
-          <div class="small">${esc(snoqSnap.pass.reminder)}</div>
-          <div class="small muted" style="margin-top:3px">Next peak restriction: <strong>${esc(nextSnoqPeak || 'None remaining')}</strong> · <a href="${esc(SPOT_MAP.snoqualmie.links.hours)}" target="_blank" rel="noopener noreferrer">Summit Hours ↗</a></div>
-        </div>
-        <div class="pass-box">
-          <strong>I-90 Sno-Parks + Groomed Sticker</strong>
-          <div class="small">Valid daily at Cabin Creek, Crystal Springs (Erling Stordahl) &amp; Hyak. Display permit + Special Groomed Trails sticker on dash.</div>
-        </div>
-      </div>
-
-      ${
-        selected.id === 'snoqualmie' && selected.resort?.areas?.length
-          ? `<div style="margin-top:10px">
-              <div class="small muted" style="font-weight:700;margin-bottom:5px">Summit at Snoqualmie Areas (ignoring 2♦ double blacks)</div>
-              <div class="chip-row">
-                ${selected.resort.areas
-                  .filter((a) => a.isAlpineArea)
-                  .map((a) => {
-                    const pct = a.eligibleTrailsTotal ? Math.round((a.eligibleTrailsOpen / a.eligibleTrailsTotal) * 100) : 0;
-                    const cls = a.liftsOpen === 0 ? 'red' : pct < 50 ? 'red' : pct < 75 ? 'orange' : pct < 100 ? 'yellow' : 'green';
-                    return `<span class="badge badge-${cls}">${esc(a.name)}: ${a.liftsOpen}/${a.liftsTotal} lifts · ${a.eligibleTrailsOpen}/${a.eligibleTrailsTotal} ≤1♦</span>`;
-                  })
-                  .join('')}
-              </div>
-            </div>`
-          : ''
-      }
-      ${
-        selected.id === 'stevens' && selected.resort?.backsideNote
-          ? `<div class="small muted" style="margin-top:8px"><strong>Backside note:</strong> ${esc(selected.resort.backsideNote)} · <a href="${esc(SPOT_MAP.stevens.links.lifts)}" target="_blank" rel="noopener noreferrer">Full Stevens Lift Status ↗</a></div>`
-          : ''
-      }
-    </div>
-
-    <!-- 2 Featured Live Webcams (1 Snoqualmie + 1 Stevens) -->
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Featured Live Webcams</h2>
-          <p class="card-sub">Snoqualmie &amp; Stevens Pass live 24/7 streams · Tap Expand for fullscreen or see all cams</p>
-        </div>
-        <button class="btn-secondary" type="button" data-jump-tab="cams">All Cams (${getAllCams().length}) →</button>
-      </div>
-      <div id="now-featured-cams-grid" class="grid-2"></div>
-    </div>
-
-    <!-- Cascades Corridor Map -->
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Cascades Conditions Map</h2>
-          <p class="card-sub">Tap any station pill to switch the active hero view</p>
-        </div>
-      </div>
-      ${renderCascadesMap(
-        snapshots.map((s) => ({
-          ...s,
-          snowBadge: fmtSnow(s.snow24In, state.unitSystem),
-          tier: s.pick.tier,
-        })),
-        selected.id
-      )}
-    </div>
-
-    <!-- Resort Daily Blogs + XC Grooming Reports -->
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Resort Daily Reports &amp; Blogs</h2>
-            <p class="card-sub">Official morning write-ups + quick links</p>
-          </div>
-        </div>
-        <div style="margin-bottom:12px">
-          <div class="chip-row" style="justify-content:space-between;margin-bottom:4px">
-            <strong>Summit at Snoqualmie</strong>
             <div class="chip-row">
-              <a class="small" href="${esc(SPOT_MAP.snoqualmie.links.report)}" target="_blank" rel="noopener noreferrer">Report ↗</a>
-              <a class="small" href="${esc(SPOT_MAP.snoqualmie.links.hours)}" target="_blank" rel="noopener noreferrer">Hours ↗</a>
+              <span class="badge badge-${esc(stevensSnap.pick.tier)}">Pick: ${esc(stevensSnap.pick.primary)}${stevensSnap.pick.secondary ? ` / ${esc(stevensSnap.pick.secondary)}` : ''}</span>
+              ${stevensSnap.closure ? `<span class="badge badge-${esc(stevensSnap.closure.level)}">${esc(stevensSnap.closure.chipLabel)}</span>` : ''}
             </div>
           </div>
-          <div class="prose-box" data-blog="snoqualmie">${esc(snoqSnap.resort?.dailyReport?.text || 'Check official Summit at Snoqualmie Mountain Report.')}</div>
+
+          <div class="freshness-bar ${freshness.isStale ? 'stale' : ''}">
+            <span>Observed ${esc(freshness.ageText)} · ${esc(freshness.validityText)}${state.cacheStatusText ? ` · <strong>${esc(state.cacheStatusText)}</strong>` : ''}</span>
+            <span>Next 12h snow: <strong>${esc(fmtSnow(stevensSnap.next12hSnow, state.unitSystem))}</strong> · Freezing: <strong>${esc(fmtElev(stevensSnap.freezingLevelFt, state.unitSystem))}</strong> · <a href="#tab-plan" data-jump-tab="plan">7-Day Forecast →</a></span>
+          </div>
+
+          <div class="grid-3" style="margin-top:8px">
+            <div class="pass-box">
+              <div class="small muted">Snow &amp; Temp</div>
+              <div style="font-weight:800;font-size:1.05rem">${esc(fmtSnow(stevensSnap.snow24In, state.unitSystem))} <span class="small muted">24h</span> · ${esc(fmtDepth(stevensSnap.baseDepthIn, state.unitSystem))} <span class="small muted">base</span></div>
+              <div class="small muted">Temp ${esc(fmtTemp(stevensSnap.tempF, state.unitSystem))} · Gusts ${esc(fmtWind(stevensSnap.windGustMph, state.unitSystem))}</div>
+            </div>
+            <div class="pass-box">
+              <div class="small muted">Terrain &amp; Closure Alert (≤1♦)</div>
+              <div style="font-weight:800">${esc(stevensSnap.closure?.chipLabel || 'Status unavailable')}</div>
+              <div class="small muted">${esc(stevensSnap.closure?.summary || '')}</div>
+            </div>
+            <div class="pass-box">
+              <div class="small muted">Drive &amp; US-2 Restrictions</div>
+              <div style="font-weight:800">${stevensSnap.driveRoute ? `${stevensSnap.driveRoute.durationMin} min` : `${stevensSnap.baselineDriveMin} min`} · ${esc(stevensSnap.driveStatus.badge)}</div>
+              <div class="small muted">${nwacZone ? `NWAC ${esc(nwacZone.zone)}: ${esc(nwacZone.danger.toUpperCase())}` : 'Check NWAC before venturing off-piste'}</div>
+            </div>
+          </div>
+
+          <div class="pass-box ${esc(pass.severity)}" style="margin-top:8px">
+            <strong>Stevens Select Pass: ${esc(pass.badge)}</strong>
+            <div class="small">${esc(pass.reminder)}</div>
+            <div class="small muted" style="margin-top:3px">Next peak 9a–3p restriction: <strong>${esc(nextStevensPeak || 'None remaining')}</strong></div>
+          </div>
           ${
-            snoqSnap.resort?.dailyReport?.olderEntries?.length
-              ? `<details style="margin-top:6px"><summary class="small muted" style="cursor:pointer;font-weight:700">Earlier Summit report (${snoqSnap.resort.dailyReport.olderEntries.length})</summary>
-                  ${snoqSnap.resort.dailyReport.olderEntries
-                    .map((txt) => `<div class="prose-box" style="margin-top:6px">${esc(txt)}</div>`)
-                    .join('')}
-                </details>`
+            stevensSnap.resort?.backsideNote
+              ? `<div class="small muted" style="margin-top:8px"><strong>Backside note:</strong> ${esc(stevensSnap.resort.backsideNote)} · <a href="${esc(SPOT_MAP.stevens.links.lifts)}" target="_blank" rel="noopener noreferrer">Full Stevens Lift Status ↗</a></div>`
               : ''
           }
         </div>
-        <div>
-          <div class="chip-row" style="justify-content:space-between;margin-bottom:4px">
-            <strong>Stevens Pass${stevensSnap.resort?.dailyReport?.title && stevensSnap.resort.dailyReport.title !== 'Stevens Pass Mountain & Weather Report' ? ` · ${esc(stevensSnap.resort.dailyReport.title)}` : ''}</strong>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Stevens Pass Live Webcams</h3>
+              <p class="card-sub">Live 24/7 resort streams · Tap Expand for fullscreen</p>
+            </div>
+            <button class="btn-secondary" type="button" data-jump-tab="cams">All Cams (${getAllCams().length}) →</button>
+          </div>
+          <div id="now-subtab-cams-grid" class="grid-2"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header" style="margin-bottom:6px">
+            <div>
+              <h3 class="card-title">Stevens Pass Official Blog${stevensReport?.title && stevensReport.title !== 'Stevens Pass Mountain & Weather Report' ? ` · ${esc(stevensReport.title)}` : ''}</h3>
+            </div>
             <div class="chip-row">
-              <a class="small" href="${esc(stevensSnap.resort?.dailyReport?.url || 'https://blog.stevenspass.com/')}" target="_blank" rel="noopener noreferrer">Official Blog ↗</a>
+              <a class="small" href="${esc(stevensReport?.url || 'https://blog.stevenspass.com/')}" target="_blank" rel="noopener noreferrer">Blog ↗</a>
               <a class="small" href="${esc(SPOT_MAP.stevens.links.weather)}" target="_blank" rel="noopener noreferrer">Weather ↗</a>
               <a class="small" href="${esc(SPOT_MAP.stevens.links.lifts)}" target="_blank" rel="noopener noreferrer">Lifts ↗</a>
             </div>
           </div>
-          <div class="prose-box" data-blog="stevens">${esc(stevensSnap.resort?.dailyReport?.text || 'Check official Stevens Pass Blog & Weather Report.')}</div>
+          <div class="prose-box" data-blog="stevens">${esc(stevensReport?.text || 'Check official Stevens Pass Blog & Weather Report.')}</div>
           ${
-            stevensSnap.resort?.dailyReport?.olderEntries?.length
-              ? `<details style="margin-top:6px"><summary class="small muted" style="cursor:pointer;font-weight:700">Earlier Stevens blog posts (${stevensSnap.resort.dailyReport.olderEntries.length})</summary>
-                  ${stevensSnap.resort.dailyReport.olderEntries
+            stevensReport?.olderEntries?.length
+              ? `<details style="margin-top:6px"><summary class="small muted" style="cursor:pointer;font-weight:700">Earlier Stevens blog posts (${stevensReport.olderEntries.length})</summary>
+                  ${stevensReport.olderEntries
                     .map(
                       (e) => `<div class="prose-box" style="margin-top:6px"><strong>${esc(e.title)}</strong> <a class="small" href="${esc(e.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>\n${esc(e.text)}</div>`
                     )
@@ -653,17 +742,151 @@ function renderNowTab() {
               : ''
           }
         </div>
+
+        ${renderLocationAiExcerpt('stevens', briefing, activeIntelModel?.label)}
+      `;
+    }
+
+    if (subTab === 'snoqualmie') {
+      const pass = snoqSnap.pass;
+      const snoqReport = snoqSnap.resort?.dailyReport;
+      return `
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Summit at Snoqualmie — ${esc(snoqSnap.pick.verdict)}</h2>
+              <p class="card-sub">${esc(snoqSnap.pick.reason)}</p>
+            </div>
+            <div class="chip-row">
+              <span class="badge badge-${esc(snoqSnap.pick.tier)}">Pick: ${esc(snoqSnap.pick.primary)}${snoqSnap.pick.secondary ? ` / ${esc(snoqSnap.pick.secondary)}` : ''}</span>
+              ${snoqSnap.closure ? `<span class="badge badge-${esc(snoqSnap.closure.level)}">${esc(snoqSnap.closure.chipLabel)}</span>` : ''}
+            </div>
+          </div>
+
+          <div class="freshness-bar ${freshness.isStale ? 'stale' : ''}">
+            <span>Observed ${esc(freshness.ageText)} · ${esc(freshness.validityText)}${state.cacheStatusText ? ` · <strong>${esc(state.cacheStatusText)}</strong>` : ''}</span>
+            <span>Next 12h snow: <strong>${esc(fmtSnow(snoqSnap.next12hSnow, state.unitSystem))}</strong> · Freezing: <strong>${esc(fmtElev(snoqSnap.freezingLevelFt, state.unitSystem))}</strong> · <a href="#tab-plan" data-jump-tab="plan">7-Day Forecast →</a></span>
+          </div>
+
+          <div class="grid-3" style="margin-top:8px">
+            <div class="pass-box">
+              <div class="small muted">Snow &amp; Temp</div>
+              <div style="font-weight:800;font-size:1.05rem">${esc(fmtSnow(snoqSnap.snow24In, state.unitSystem))} <span class="small muted">24h</span> · ${esc(fmtDepth(snoqSnap.baseDepthIn, state.unitSystem))} <span class="small muted">base</span></div>
+              <div class="small muted">Temp ${esc(fmtTemp(snoqSnap.tempF, state.unitSystem))} · Gusts ${esc(fmtWind(snoqSnap.windGustMph, state.unitSystem))}</div>
+            </div>
+            <div class="pass-box">
+              <div class="small muted">Terrain &amp; Closure Alert (≤1♦)</div>
+              <div style="font-weight:800">${esc(snoqSnap.closure?.chipLabel || 'Status unavailable')}</div>
+              <div class="small muted">${esc(snoqSnap.closure?.summary || '')}</div>
+            </div>
+            <div class="pass-box">
+              <div class="small muted">Drive &amp; I-90 Restrictions</div>
+              <div style="font-weight:800">${snoqSnap.driveRoute ? `${snoqSnap.driveRoute.durationMin} min` : `${snoqSnap.baselineDriveMin} min`} · ${esc(snoqSnap.driveStatus.badge)}</div>
+              <div class="small muted">${nwacZone ? `NWAC ${esc(nwacZone.zone)}: ${esc(nwacZone.danger.toUpperCase())}` : 'Check NWAC before venturing off-piste'}</div>
+            </div>
+          </div>
+
+          <div class="pass-box ${esc(pass.severity)}" style="margin-top:8px">
+            <strong>Snoqualmie Off-Peak Pass: ${esc(pass.badge)}</strong>
+            <div class="small">${esc(pass.reminder)}</div>
+            <div class="small muted" style="margin-top:3px">Next peak restriction: <strong>${esc(nextSnoqPeak || 'None remaining')}</strong> · <a href="${esc(SPOT_MAP.snoqualmie.links.hours)}" target="_blank" rel="noopener noreferrer">Summit Hours ↗</a></div>
+          </div>
+
+          ${
+            snoqSnap.resort?.areas?.length
+              ? `<div style="margin-top:10px">
+                  <div class="small muted" style="font-weight:700;margin-bottom:5px">Summit at Snoqualmie Areas (ignoring 2♦ double blacks)</div>
+                  <div class="chip-row">
+                    ${snoqSnap.resort.areas
+                      .filter((a) => a.isAlpineArea)
+                      .map((a) => {
+                        const pct = a.eligibleTrailsTotal ? Math.round((a.eligibleTrailsOpen / a.eligibleTrailsTotal) * 100) : 0;
+                        const cls = a.liftsOpen === 0 ? 'red' : pct < 50 ? 'red' : pct < 75 ? 'orange' : pct < 100 ? 'yellow' : 'green';
+                        return `<span class="badge badge-${cls}">${esc(a.name)}: ${a.liftsOpen}/${a.liftsTotal} lifts · ${a.eligibleTrailsOpen}/${a.eligibleTrailsTotal} ≤1♦</span>`;
+                      })
+                      .join('')}
+                  </div>
+                </div>`
+              : ''
+          }
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Summit at Snoqualmie Live Webcams</h3>
+              <p class="card-sub">Live resort streams · Tap Expand for fullscreen</p>
+            </div>
+            <button class="btn-secondary" type="button" data-jump-tab="cams">All Cams (${getAllCams().length}) →</button>
+          </div>
+          <div id="now-subtab-cams-grid" class="grid-2"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header" style="margin-bottom:6px">
+            <h3 class="card-title">Summit at Snoqualmie Mountain Report</h3>
+            <div class="chip-row">
+              <a class="small" href="${esc(SPOT_MAP.snoqualmie.links.report)}" target="_blank" rel="noopener noreferrer">Report ↗</a>
+              <a class="small" href="${esc(SPOT_MAP.snoqualmie.links.hours)}" target="_blank" rel="noopener noreferrer">Hours ↗</a>
+            </div>
+          </div>
+          <div class="prose-box" data-blog="snoqualmie">${esc(snoqReport?.text || 'Check official Summit at Snoqualmie Mountain Report.')}</div>
+          ${
+            snoqReport?.olderEntries?.length
+              ? `<details style="margin-top:6px"><summary class="small muted" style="cursor:pointer;font-weight:700">Earlier Summit report (${snoqReport.olderEntries.length})</summary>
+                  ${snoqReport.olderEntries
+                    .map((txt) => `<div class="prose-box" style="margin-top:6px">${esc(txt)}</div>`)
+                    .join('')}
+                </details>`
+              : ''
+          }
+        </div>
+
+        ${renderLocationAiExcerpt('snoqualmie', briefing, activeIntelModel?.label)}
+      `;
+    }
+
+    // Cross Country sub-tab (Cabin Creek, Crystal Springs / Erling Stordahl, Hyak)
+    return `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">I-90 Cross Country — ${esc(cabinSnap.xcGrooming?.verdict || cabinSnap.pick.verdict)}</h2>
+            <p class="card-sub">${esc(cabinSnap.xcGrooming?.summary || cabinSnap.pick.reason)}</p>
+          </div>
+          <span class="badge badge-${esc(cabinSnap.xcGrooming?.tier || cabinSnap.pick.tier)}">${esc(cabinSnap.xcGrooming?.verdict || cabinSnap.pick.primary)}</span>
+        </div>
+
+        <div class="freshness-bar ${freshness.isStale ? 'stale' : ''}">
+          <span>Observed ${esc(freshness.ageText)} · I-90 Restrictions: <strong>${esc(cabinSnap.driveStatus.badge)}</strong></span>
+          <span>Next 12h snow: <strong>${esc(fmtSnow(cabinSnap.next12hSnow, state.unitSystem))}</strong> · Freezing: <strong>${esc(fmtElev(cabinSnap.freezingLevelFt, state.unitSystem))}</strong> · <a href="#tab-plan" data-jump-tab="plan">7-Day Forecast →</a></span>
+        </div>
+
+        <div class="grid-3" style="margin-top:8px">
+          ${[cabinSnap, crystalSnap, hyakSnap]
+            .map(
+              (s) => `<div class="pass-box">
+                <div style="display:flex;justify-content:space-between;gap:6px;align-items:center">
+                  <strong>${esc(s.shortName)}</strong>
+                  <span class="small muted">${s.driveRoute ? `${s.driveRoute.durationMin}m` : `${s.baselineDriveMin}m`}</span>
+                </div>
+                <div style="font-weight:800;margin-top:3px">${esc(fmtSnow(s.snow24In, state.unitSystem))} <span class="small muted">24h</span> · ${esc(fmtDepth(s.baseDepthIn, state.unitSystem))} <span class="small muted">base</span></div>
+                <div class="small muted">Temp ${esc(fmtTemp(s.tempF, state.unitSystem))} · ${esc(s.driveStatus.badge)}</div>
+              </div>`
+            )
+            .join('')}
+        </div>
       </div>
 
       <div class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">XC Grooming Reports &amp; Verdict</h2>
-            <p class="card-sub">Kongsbergers (Cabin Creek &amp; Erling Stordahl / Crystal Springs) + Hyak</p>
+            <h3 class="card-title">Kongsbergers XC Grooming Reports</h3>
+            <p class="card-sub">Cabin Creek &amp; Erling Stordahl (Crystal Springs) + Hyak</p>
           </div>
           ${
-            snapshots.find((s) => s.id === 'cabin_creek')?.xcGrooming
-              ? `<span class="badge badge-${esc(snapshots.find((s) => s.id === 'cabin_creek').xcGrooming.tier)}">${esc(snapshots.find((s) => s.id === 'cabin_creek').xcGrooming.verdict)}</span>`
+            cabinSnap.xcGrooming
+              ? `<span class="badge badge-${esc(cabinSnap.xcGrooming.tier)}">${esc(cabinSnap.xcGrooming.verdict)}</span>`
               : ''
           }
         </div>
@@ -698,6 +921,139 @@ function renderNowTab() {
           <a class="btn-secondary" href="https://parks.wa.gov/find-sno-parks/hyak-sno-park" target="_blank" rel="noopener noreferrer">Hyak Sno-Park ↗</a>
         </div>
       </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">I-90 Corridor &amp; Sno-Park Webcams</h3>
+            <p class="card-sub">Cached up to 1h for instant load · refreshes live in background</p>
+          </div>
+          <button class="btn-secondary" type="button" data-jump-tab="cams">All Cams (${getAllCams().length}) →</button>
+        </div>
+        <div id="now-subtab-cams-grid" class="grid-2"></div>
+      </div>
+
+      ${renderLocationAiExcerpt('xc', briefing, activeIntelModel?.label)}
+    `;
+  };
+
+  root.innerHTML = `
+    <!-- Active Weather / Storm Alerts Strip -->
+    ${
+      uniqueAlerts.length
+        ? `<div class="card" style="border-color: var(--orange); background: var(--orange-bg);">
+            <div class="card-header" style="margin-bottom:4px">
+              <h2 class="card-title">⚠ Active Mountain Weather Alerts</h2>
+              <button class="btn-secondary" type="button" data-jump-tab="drive">Check Drive Impact →</button>
+            </div>
+            ${uniqueAlerts
+              .slice(0, 2)
+              .map(
+                (a) => `<div class="small" style="margin-top:4px"><strong>${esc(a.event)}</strong> (${esc(a.tag)}): ${esc(a.headline)}</div>`
+              )
+              .join('')}
+          </div>`
+        : ''
+    }
+
+    <!-- Visual At-a-Glance Summary (Status + Snow Quality + Stacked Snow Levels) -->
+    <div class="card" id="at-a-glance-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Conditions At a Glance</h2>
+          <p class="card-sub">Status, snow quality, and stacked snow depth · tap a location to inspect below</p>
+        </div>
+        <div class="snow-legend" aria-label="Snow depth bar legend">
+          <span><span class="snow-swatch snow-seg-base"></span>Base</span>
+          <span><span class="snow-swatch snow-seg-48h"></span>48h</span>
+          <span><span class="snow-swatch snow-seg-24h"></span>24h</span>
+          <span><span class="snow-swatch snow-seg-12h"></span>12h</span>
+        </div>
+      </div>
+
+      <div class="glance-list">
+        ${glanceEntries
+          .map((g) => {
+            const st = computeAtAGlanceStatus(g.snap);
+            const base = Math.max(0, Number(g.snap.baseDepthIn) || 0);
+            const s48 = Math.max(0, Number(g.snap.snow48In) || 0);
+            const s24 = Math.max(0, Number(g.snap.snow24In) || 0);
+            const s12 = Math.max(0, Number(g.snap.snow12In) || 0);
+            const totalBar = Math.max(base, s48, s24, s12);
+            const olderBase = Math.max(0, totalBar - s48);
+            const band48 = Math.max(0, s48 - s24);
+            const band24 = Math.max(0, s24 - s12);
+            const band12 = s12;
+            const pct = (v) => ((v / maxTotalSnow) * 100).toFixed(1);
+            const isSel = subTab === g.key;
+            return `<article class="glance-row ${isSel ? 'active' : ''}" data-now-subtab="${esc(g.key)}" tabindex="0" role="button" aria-label="View ${esc(g.title)} details">
+              <span class="status-glyph ${esc(st.cls)}" title="${esc(st.note)}" aria-label="${esc(st.note)}">${st.glyph}</span>
+              <div>
+                <div class="glance-top">
+                  <div>
+                    <strong style="font-size:0.92rem">${esc(g.title)}</strong>
+                    <span class="small muted" style="margin-left:6px">${esc(st.note)} · ${g.snap.driveRoute ? `${g.snap.driveRoute.durationMin}m` : `${g.snap.baselineDriveMin}m`}</span>
+                  </div>
+                  <div class="chip-row">
+                    ${renderSnowQualityChip(g.snap)}
+                    <span class="metric-kv">${esc(fmtTemp(g.snap.tempF, state.unitSystem))}</span>
+                  </div>
+                </div>
+                <div class="snow-stack-track" role="img" aria-label="${esc(g.title)} snowpack: base ${fmtDepth(base, state.unitSystem)}, 48h ${fmtSnow(s48, state.unitSystem)}, 24h ${fmtSnow(s24, state.unitSystem)}, 12h ${fmtSnow(s12, state.unitSystem)}">
+                  ${olderBase > 0 ? `<div class="snow-seg snow-seg-base" style="width:${pct(olderBase)}%" title="Base depth"></div>` : ''}
+                  ${band48 > 0 ? `<div class="snow-seg snow-seg-48h" style="width:${pct(band48)}%" title="24–48h snow"></div>` : ''}
+                  ${band24 > 0 ? `<div class="snow-seg snow-seg-24h" style="width:${pct(band24)}%" title="12–24h snow"></div>` : ''}
+                  ${band12 > 0 ? `<div class="snow-seg snow-seg-12h" style="width:${pct(band12)}%" title="Last 12h snow"></div>` : ''}
+                </div>
+                <div class="small muted" style="margin-top:4px;display:flex;flex-wrap:wrap;gap:10px">
+                  <span>Base <strong>${esc(fmtDepth(g.snap.baseDepthIn, state.unitSystem))}</strong></span>
+                  <span>48h <strong>${esc(fmtSnow(s48, state.unitSystem))}</strong></span>
+                  <span>24h <strong>${esc(fmtSnow(s24, state.unitSystem))}</strong></span>
+                  <span>12h <strong>${esc(fmtSnow(s12, state.unitSystem))}</strong></span>
+                </div>
+              </div>
+            </article>`;
+          })
+          .join('')}
+      </div>
+    </div>
+
+    <!-- Cascades Corridor Map -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Cascades Conditions Map</h2>
+          <p class="card-sub">Tap any station pill to switch the location tab below</p>
+        </div>
+      </div>
+      ${renderCascadesMap(
+        snapshots.map((s) => ({
+          ...s,
+          snowBadge: fmtSnow(s.snow24In, state.unitSystem),
+          tier: s.pick.tier,
+        })),
+        activeSnap.id
+      )}
+    </div>
+
+    <!-- 3 Location Sub-Tabs (Stevens | Snoqualmie | Cross Country) -->
+    <div class="now-subtabs" role="tablist" aria-label="Location details">
+      <button type="button" class="now-subtab-btn ${subTab === 'stevens' ? 'active' : ''}" role="tab" aria-selected="${subTab === 'stevens'}" data-now-subtab="stevens">
+        <span>Stevens Pass</span>
+        <span class="now-subtab-sub">${esc(fmtSnow(stevensSnap.snow24In, state.unitSystem))} · ${esc(stevensSnap.pick.primary)}</span>
+      </button>
+      <button type="button" class="now-subtab-btn ${subTab === 'snoqualmie' ? 'active' : ''}" role="tab" aria-selected="${subTab === 'snoqualmie'}" data-now-subtab="snoqualmie">
+        <span>Snoqualmie</span>
+        <span class="now-subtab-sub">${esc(fmtSnow(snoqSnap.snow24In, state.unitSystem))} · ${esc(snoqSnap.pick.primary)}</span>
+      </button>
+      <button type="button" class="now-subtab-btn ${subTab === 'xc' ? 'active' : ''}" role="tab" aria-selected="${subTab === 'xc'}" data-now-subtab="xc">
+        <span>Cross Country</span>
+        <span class="now-subtab-sub">${esc(cabinSnap.xcGrooming?.verdict || 'I-90 Sno-Parks')}</span>
+      </button>
+    </div>
+
+    <div id="now-subtab-panel" role="tabpanel">
+      ${renderSubTabContent()}
     </div>
 
     <!-- AI / Reddit Intelligence Briefing Card -->
@@ -865,13 +1221,13 @@ function renderNowTab() {
     </div>
   `;
 
-  // Mount or preserve existing Featured Live Webcam DOM nodes so progressive refreshes never reload iframes
-  const featWrap = document.getElementById('now-featured-cams-grid');
+  // Mount or preserve existing location sub-tab Live Webcam DOM nodes so progressive refreshes never reload iframes
+  const featWrap = document.getElementById('now-subtab-cams-grid');
   if (featWrap) {
-    if (!featuredCams.length) {
-      featWrap.innerHTML = '<div class="empty-note">Loading featured cams…</div>';
+    if (!subTabCams.length) {
+      featWrap.innerHTML = '<div class="empty-note">Loading live webcams…</div>';
     } else {
-      for (const cam of featuredCams) {
+      for (const cam of subTabCams) {
         const key = `${cam.id}|${cam.kind}|${cam.embedUrl || cam.imageUrl || ''}`;
         let node = liveFeaturedCamNodes.get(key);
         if (!node) {
@@ -884,7 +1240,7 @@ function renderNowTab() {
       }
     }
   }
-  featuredCams.forEach((c) => loadCamImage(c));
+  subTabCams.forEach((c) => loadCamImage(c));
 }
 
 // =========================================================================
@@ -899,21 +1255,38 @@ function renderCamsTab() {
     { id: 'all', label: `All (${allCams.length})` },
     { id: 'stevens', label: 'Stevens / US-2' },
     { id: 'snoqualmie', label: 'Snoqualmie / I-90' },
-    { id: 'xc', label: 'Hyak / Cabin Creek' },
+    { id: 'xc', label: 'Cross Country / I-90' },
   ];
 
-  const visible = allCams.filter((c) => {
-    if (state.camFilter === 'all') return true;
-    if (state.camFilter === 'xc') return c.spotId === 'hyak' || c.spotId === 'cabin_creek' || c.spotId === 'crystal_springs';
-    return c.spotId === state.camFilter;
-  });
+  const groups = [
+    {
+      id: 'stevens',
+      title: 'Stevens Pass · Resort & US-2 Corridor',
+      cls: 'cam-group-stevens',
+      cams: allCams.filter((c) => c.spotId === 'stevens'),
+    },
+    {
+      id: 'snoqualmie',
+      title: 'Summit at Snoqualmie · Resort & I-90 Pass',
+      cls: 'cam-group-snoqualmie',
+      cams: allCams.filter((c) => c.spotId === 'snoqualmie'),
+    },
+    {
+      id: 'xc',
+      title: 'Cross Country · Hyak, Crystal Springs & Cabin Creek',
+      cls: 'cam-group-xc',
+      cams: allCams.filter((c) => c.spotId === 'hyak' || c.spotId === 'cabin_creek' || c.spotId === 'crystal_springs'),
+    },
+  ].filter((g) => (state.camFilter === 'all' || state.camFilter === g.id) && g.cams.length > 0);
+
+  const visibleCams = groups.flatMap((g) => g.cams);
 
   root.innerHTML = `
     <div class="card">
       <div class="card-header">
         <div>
           <h2 class="card-title">Live Mountain &amp; Pass Webcams</h2>
-          <p class="card-sub">Double-buffered refresh (zero blanking) · Timestamps flip red strictly &gt; 5 min stale · Tap any cam for Lightbox</p>
+          <p class="card-sub">Images cached up to 1h for instant load &amp; refreshed live · Stale badges turn red &gt; 5 min · Tap any cam for Lightbox</p>
         </div>
         <div class="chip-row">
           <button id="btn-cam-auto" class="chip-btn ${state.camAutoRefresh ? 'active' : ''}" type="button">
@@ -923,7 +1296,7 @@ function renderCamsTab() {
         </div>
       </div>
 
-      <div class="chip-row" style="margin-bottom:12px">
+      <div class="chip-row" style="margin-bottom:14px">
         ${filters
           .map(
             (f) => `<button class="chip-btn ${state.camFilter === f.id ? 'active' : ''}" data-cam-filter="${esc(f.id)}" type="button">${esc(f.label)}</button>`
@@ -931,13 +1304,27 @@ function renderCamsTab() {
           .join('')}
       </div>
 
-      <div class="cams-grid">
-        ${visible.length ? visible.map(renderCamCardMarkup).join('') : '<div class="empty-note">No cameras match this filter.</div>'}
-      </div>
+      ${
+        groups.length
+          ? groups
+              .map(
+                (g) => `<section class="cam-group ${g.cls}">
+                  <div class="cam-group-head">
+                    <h3 class="cam-group-title"><span class="cam-group-dot" aria-hidden="true"></span>${esc(g.title)}</h3>
+                    <span class="badge badge-info">${g.cams.length} cam${g.cams.length === 1 ? '' : 's'}</span>
+                  </div>
+                  <div class="cams-grid">
+                    ${g.cams.map(renderCamCardMarkup).join('')}
+                  </div>
+                </section>`
+              )
+              .join('')
+          : '<div class="empty-note">No cameras match this filter.</div>'
+      }
     </div>
   `;
 
-  visible.forEach((c) => loadCamImage(c));
+  visibleCams.forEach((c) => loadCamImage(c));
 }
 
 // =========================================================================
@@ -1166,7 +1553,7 @@ function renderPlanTab() {
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
         <strong>${esc(spot.shortName)} · ${esc(fmtShortDateTime(h.timeIso))}</strong>
         <div class="chip-row">
-          <span class="badge badge-${esc(pass.severity)}">${esc(pass.badge)}</span>
+          ${spot.type !== 'xc' ? `<span class="badge badge-${esc(pass.severity)}">${esc(pass.badge)}</span>` : ''}
           <button class="icon-btn" type="button" id="clear-fc-inspect">Clear</button>
         </div>
       </div>
@@ -1217,7 +1604,7 @@ function renderPlanTab() {
                 <strong>#${idx + 1} ${esc(r.dayLabel)} · ${esc(r.spotName)}</strong>
                 <span class="badge badge-${esc(r.tier)}">${esc(r.discipline)}</span>
               </div>
-              <div class="small muted" style="margin:3px 0">${esc(r.slot)} · <span class="badge badge-${esc(r.passSeverity)}">${esc(r.passBadge)}</span></div>
+              <div class="small muted" style="margin:3px 0">${esc(r.slot)}${r.spotType !== 'xc' && r.passBadge !== 'Sno-Park Valid' ? ` · <span class="badge badge-${esc(r.passSeverity)}">${esc(r.passBadge)}</span>` : ''}</div>
               <div class="small"><strong>${esc(fmtSnow(r.snowIn, state.unitSystem))}</strong> snow · Temp ${esc(fmtTemp(r.tempF, state.unitSystem))} · Freeze ${esc(fmtElev(r.freezingFt, state.unitSystem))}</div>
               <div class="small muted" style="margin-top:3px">${esc(r.reason)}</div>
             </div>`
@@ -1284,7 +1671,7 @@ function renderPlanTab() {
 
     <!-- 7-Day Daily Pass & Snow Table -->
     <div class="card">
-      <h3 class="card-title" style="margin-bottom:8px">7-Day Daily Summary &amp; Pass Check (${esc(spot.shortName)})</h3>
+      <h3 class="card-title" style="margin-bottom:8px">7-Day Daily Summary${spot.type !== 'xc' ? ' &amp; Pass Check' : ''} (${esc(spot.shortName)})</h3>
       <div class="table-scroll">
         <table class="data-table">
           <thead>
@@ -1295,7 +1682,7 @@ function renderPlanTab() {
               <th>Temp</th>
               <th>Freezing Lvl</th>
               <th>Max Gust</th>
-              <th>Pass Status</th>
+              ${spot.type !== 'xc' ? '<th>Pass Status</th>' : ''}
               <th>Top Pick</th>
             </tr>
           </thead>
@@ -1323,7 +1710,7 @@ function renderPlanTab() {
                   <td>${esc(fmtTemp(d.tempMinF, state.unitSystem))} / ${esc(fmtTemp(d.tempMaxF, state.unitSystem))}</td>
                   <td>${esc(fmtElev(d.avgFreezingFt, state.unitSystem))}</td>
                   <td>${esc(fmtWind(d.maxWindGustMph, state.unitSystem))}</td>
-                  <td><span class="badge badge-${esc(pass.severity)}">${esc(pass.badge)}</span></td>
+                  ${spot.type !== 'xc' ? `<td><span class="badge badge-${esc(pass.severity)}">${esc(pass.badge)}</span></td>` : ''}
                   <td><span class="badge badge-${esc(pick.tier)}">${esc(pick.primary)}</span></td>
                 </tr>`;
               })
@@ -1414,7 +1801,7 @@ function renderDriveTab() {
       <div class="card-header">
         <div>
           <h2 class="card-title">Drive from Kirkland, WA</h2>
-          <p class="card-sub">Tailored for <strong>${esc(VEHICLE_PROFILE.name)} (${esc(VEHICLE_PROFILE.drivetrain)} · ${esc(VEHICLE_PROFILE.tires)} · Chains in back)</strong></p>
+          <p class="card-sub">Live corridor ETAs, active WSDOT road &amp; chain restrictions, and pass weather</p>
         </div>
         <span class="badge ${drive.liveTrafficEnabled ? 'badge-green' : 'badge-neutral'}">
           ${drive.liveTrafficEnabled ? 'Live Traffic Active' : 'Baseline ETA + 1-Tap Maps'}
@@ -1437,7 +1824,7 @@ function renderDriveTab() {
               ${
                 r?.trafficDelayMin > 3
                   ? `<span class="badge badge-orange">+${r.trafficDelayMin}m delay</span>`
-                  : `<span class="badge badge-${esc(pStatus.level)}">${esc(pStatus.level === 'green' ? 'CX-50 Clear' : pStatus.badge)}</span>`
+                  : `<span class="badge badge-${esc(pStatus.level)}">${esc(pStatus.badge)}</span>`
               }
             </div>
           </article>`;
@@ -1508,9 +1895,13 @@ function renderDriveTab() {
               <h3 class="card-title">${esc(title)}</h3>
               <span class="badge badge-${esc(status.level)}">${esc(status.badge)}</span>
             </div>
-            <div class="pass-box ${status.level === 'red' ? 'danger' : status.level === 'orange' || status.level === 'yellow' ? 'warn' : ''}" style="margin-bottom:8px">
-              <strong>Mazda CX-50 Call:</strong> ${esc(status.cx50Note)}
-            </div>
+            ${
+              status.hasRestriction && status.restrictionNote
+                ? `<div class="pass-box ${status.level === 'red' ? 'danger' : status.level === 'orange' || status.level === 'yellow' ? 'warn' : ''}" style="margin-bottom:8px">
+                    <strong>Active Restriction:</strong> ${esc(status.restrictionNote)}
+                  </div>`
+                : ''
+            }
             ${
               rep
                 ? `<div class="small"><strong>Roadway:</strong> ${esc(rep.roadCondition || '—')}</div>
@@ -1925,9 +2316,18 @@ function bindEvents() {
       loadAllData();
       return;
     }
+    const nowSub = e.target.closest('[data-now-subtab]');
+    if (nowSub) {
+      state.nowSubTab = nowSub.dataset.nowSubtab;
+      state.selectedSpotId = state.nowSubTab === 'xc' ? 'cabin_creek' : state.nowSubTab;
+      renderNowTab();
+      return;
+    }
     const spotTile = e.target.closest('[data-select-spot], [data-map-spot]');
     if (spotTile) {
-      state.selectedSpotId = spotTile.dataset.selectSpot || spotTile.dataset.mapSpot;
+      const sid = spotTile.dataset.selectSpot || spotTile.dataset.mapSpot;
+      state.selectedSpotId = sid;
+      state.nowSubTab = sid === 'stevens' ? 'stevens' : sid === 'snoqualmie' ? 'snoqualmie' : 'xc';
       renderNowTab();
       return;
     }

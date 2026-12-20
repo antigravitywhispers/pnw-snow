@@ -818,7 +818,7 @@ export function recommendDiscipline(cond = {}, spotType = 'resort') {
 }
 
 /**
- * Evaluate WSDOT road/chain rules specifically for Mazda CX-50 (AWD + snow tires + chains in trunk).
+ * Evaluate WSDOT road and chain restriction status cleanly without vehicle-specific callouts.
  */
 export function evaluateDriveStatus(passReport = {}, roadAlerts = [], weatherAlerts = []) {
   const messages = [
@@ -855,7 +855,8 @@ export function evaluateDriveStatus(passReport = {}, roadAlerts = [], weatherAle
     return {
       level: 'red',
       badge: 'Pass / Road Closed',
-      cx50Note: 'Do not depart — active closure on corridor.',
+      restrictionNote: 'Active roadway closure on corridor.',
+      hasRestriction: true,
       carryChains: true,
       hasStormWarning,
     };
@@ -864,8 +865,9 @@ export function evaluateDriveStatus(passReport = {}, roadAlerts = [], weatherAle
   if (chainsAllIncludingAwd) {
     return {
       level: 'orange',
-      badge: 'Chains Required (Even AWD)',
-      cx50Note: 'CX-50 must chain up — verify clearance before departing.',
+      badge: 'Chains Required (All Vehicles)',
+      restrictionNote: 'Chains required on all vehicles including AWD.',
+      hasRestriction: true,
       carryChains: true,
       hasStormWarning,
     };
@@ -873,19 +875,32 @@ export function evaluateDriveStatus(passReport = {}, roadAlerts = [], weatherAle
 
   if (chainsExceptAwd) {
     return {
-      level: hasStormWarning ? 'yellow' : 'green',
-      badge: 'CX-50 AWD Clears · Carry Chains',
-      cx50Note: 'Chains required except AWD — your CX-50 AWD + snow tires qualify (keep chains in back).',
+      level: 'yellow',
+      badge: 'Chains Required (Except AWD)',
+      restrictionNote: 'Chains required on all vehicles except AWD (carry chains).',
+      hasRestriction: true,
       carryChains: true,
       hasStormWarning,
     };
   }
 
-  if (tractionRequired || tractionAdvised || compactSnow) {
+  if (tractionRequired) {
     return {
-      level: hasStormWarning ? 'yellow' : 'green',
-      badge: tractionRequired ? 'Traction Tires Req · CX-50 Good' : 'Traction Advised · CX-50 Good',
-      cx50Note: 'Your CX-50 AWD + snow tires meet WSDOT requirements. Watch for slow pass traffic.',
+      level: 'yellow',
+      badge: 'Traction Tires Required',
+      restrictionNote: 'Traction tires required; oversize vehicles prohibited.',
+      hasRestriction: true,
+      carryChains: true,
+      hasStormWarning,
+    };
+  }
+
+  if (tractionAdvised || compactSnow) {
+    return {
+      level: tractionAdvised || hasStormWarning ? 'yellow' : 'green',
+      badge: tractionAdvised ? 'Traction Tires Advised' : 'Winter Driving Conditions',
+      restrictionNote: tractionAdvised ? 'Traction tires advised; compact snow/ice possible.' : 'Snow, slush, or icy spots reported.',
+      hasRestriction: tractionAdvised,
       carryChains: true,
       hasStormWarning,
     };
@@ -893,8 +908,9 @@ export function evaluateDriveStatus(passReport = {}, roadAlerts = [], weatherAle
 
   return {
     level: hasStormWarning ? 'yellow' : 'green',
-    badge: 'Clear Roadway',
-    cx50Note: 'Bare/wet pass conditions — smooth sailing for CX-50.',
+    badge: 'No Restrictions',
+    restrictionNote: null,
+    hasRestriction: false,
     carryChains: false,
     hasStormWarning,
   };

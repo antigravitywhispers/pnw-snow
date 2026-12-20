@@ -166,7 +166,7 @@ def main():
 
         def collect_perf(label):
             for _ in range(40):
-                if js("return document.querySelectorAll('#tab-now .spot-tile').length >= 5;"):
+                if js("return document.querySelectorAll('#tab-now .glance-row').length >= 3;"):
                     break
                 time.sleep(0.2)
             time.sleep(1.0)
@@ -174,8 +174,9 @@ def main():
               const nav = performance.getEntriesByType('navigation')[0] || {};
               const paints = Object.fromEntries(performance.getEntriesByType('paint').map(p => [p.name, Math.round(p.startTime)]));
               const res = performance.getEntriesByType('resource').map(r => ({ name: r.name, type: r.initiatorType, dur: Math.round(r.duration) }));
-              const apiUrls = res.filter(r => r.name.includes('/api/')).map(r => r.name);
+              const apiUrls = res.filter(r => r.name.includes('/api/') && !r.name.includes('/api/cam-proxy')).map(r => r.name);
               const camUrls = res.filter(r => r.name.includes('cam-proxy') || r.name.includes('images.wsdot')).map(r => r.name);
+              const visibleImgCams = document.querySelectorAll('#tab-now img[data-cam-img]').length;
               const iframes = [...document.querySelectorAll('iframe')].map(f => ({ src: f.src, hidden: !f.closest('.tab-panel.active') }));
               const demoLoaded = res.some(r => r.name.includes('demo-data.js'));
               return {
@@ -186,6 +187,7 @@ def main():
                 apiCount: apiUrls.length,
                 uniqueApiCount: new Set(apiUrls).size,
                 camCount: camUrls.length,
+                visibleImgCams,
                 hiddenIframes: iframes.filter(i => i.hidden).length,
                 visibleIframes: iframes.filter(i => !i.hidden).length,
                 demoLoaded,
@@ -194,7 +196,7 @@ def main():
             print(
                 f"  [{label}] FCP={perf['fcpMs']}ms DCL={perf['dclMs']}ms loadEvent={perf['loadMs']}ms | "
                 f"resources={perf['resourceCount']} apis={perf['apiCount']} (unique {perf['uniqueApiCount']}) "
-                f"cams={perf['camCount']} visibleIframes={perf['visibleIframes']} hiddenIframes={perf['hiddenIframes']} demoLoaded={perf['demoLoaded']}"
+                f"cams={perf['camCount']}/{perf['visibleImgCams']} visibleIframes={perf['visibleIframes']} hiddenIframes={perf['hiddenIframes']} demoLoaded={perf['demoLoaded']}"
             )
             return perf
 
@@ -203,7 +205,7 @@ def main():
         cold_perf = collect_perf("COLD")
         assert cold_perf["apiCount"] == cold_perf["uniqueApiCount"], f"Duplicate /api/* fetches on cold load: {cold_perf}"
         assert cold_perf["hiddenIframes"] == 0, f"Hidden off-tab iframes mounted on boot: {cold_perf}"
-        assert cold_perf["camCount"] == 0, f"Off-tab WSDOT image cams fetched on Now boot: {cold_perf}"
+        assert cold_perf["camCount"] <= cold_perf["visibleImgCams"], f"Off-tab WSDOT image cams fetched on Now boot: {cold_perf}"
         assert cold_perf["demoLoaded"] is False, "demo-data.js should not load on live production"
 
         # Warm load (navigating via about:blank so localStorage 30m SWR cache + browser cache kick in)

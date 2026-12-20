@@ -24,7 +24,7 @@
         <button data-tab="now" class="active">Now</button>
         <button data-tab="cams">Cams</button>
         <button data-tab="history">History</button>
-        <button data-tab="plan">Plan &amp; Forecast</button>
+        <button data-tab="plan">Forecast</button>
         <button data-tab="drive">Drive</button>
       </nav>
 
@@ -69,10 +69,10 @@
       </div>
     </section>
 
-    <!-- TAB 4: PLAN & FORECAST -->
-    <section id="tab-plan" class="tab-panel" aria-label="Weekly Trip Planner & 7-Day Multi-Model Forecast">
+    <!-- TAB 4: FORECAST -->
+    <section id="tab-plan" class="tab-panel" aria-label="7-Day Multi-Model Forecast & Trip Recommender">
       <div id="plan-root">
-        <div class="card"><div class="empty-note">Loading 7-day multi-model snow forecast &amp; weekly planner…</div></div>
+        <div class="card"><div class="empty-note">Loading 7-day multi-model snow forecast…</div></div>
       </div>
     </section>
 
@@ -85,11 +85,41 @@
   </main>
 
   <nav class="mobile-tabbar" aria-label="Mobile tabs">
-    <button data-tab="now" class="active"><span class="tab-ico">❄</span><span>Now</span></button>
-    <button data-tab="cams"><span class="tab-ico">📷</span><span>Cams</span></button>
-    <button data-tab="history"><span class="tab-ico">📈</span><span>History</span></button>
-    <button data-tab="plan"><span class="tab-ico">🗓</span><span>Plan</span></button>
-    <button data-tab="drive"><span class="tab-ico">🚗</span><span>Drive</span></button>
+    <button type="button" data-tab="now" class="active">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 19l6-11 4 7 3-5 5 9H3z" />
+      </svg>
+      <span>Now</span>
+    </button>
+    <button type="button" data-tab="cams">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+        <circle cx="12" cy="13" r="4" />
+      </svg>
+      <span>Cams</span>
+    </button>
+    <button type="button" data-tab="history">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" />
+        <polyline points="12 7 12 12 15.5 14" />
+      </svg>
+      <span>History</span>
+    </button>
+    <button type="button" data-tab="plan">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+      </svg>
+      <span>Forecast</span>
+    </button>
+    <button type="button" data-tab="drive">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M5 20L8 4m11 16L16 4" />
+        <line x1="12" y1="6" x2="12" y2="9" />
+        <line x1="12" y1="12" x2="12" y2="15" />
+        <line x1="12" y1="18" x2="12" y2="20" />
+      </svg>
+      <span>Drive</span>
+    </button>
   </nav>
 
   <!-- Fullscreen Lightbox for Webcams -->

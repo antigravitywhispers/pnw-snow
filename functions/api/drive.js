@@ -65,14 +65,23 @@ export function parseWsdotRoadAlerts(geojson) {
 }
 
 export function parseWsdotCamsAndWeather(camsJson, wxJson) {
+  // Exclude cameras currently returning WSDOT's static "image unavailable" placeholder
+  const excludedPatterns = [
+    /airports\/Easton/i,
+    /\bEaston\b/i,
+    /Big Windy/i,
+    /Big Creek/i,
+    /Ensign Ranch/i,
+    /West Nelson/i,
+  ];
   const priorityTitles = [
     { match: /West Stevens Pass.*Ski Lodge/i, spotId: 'stevens', priority: 1, featured: true },
-    { match: /East Stevens Pass Summit/i, spotId: 'stevens', priority: 2 },
-    { match: /Old Faithful|Skykomish|Scenic|Deception/i, spotId: 'stevens', priority: 3 },
+    { match: /East Stevens Pass Summit/i, spotId: 'stevens', priority: 1 },
+    { match: /Old Faithful|Skykomish|Scenic|Deception/i, spotId: 'stevens', priority: 2 },
     { match: /Snoqualmie Summit/i, spotId: 'snoqualmie', priority: 1, featured: true },
-    { match: /Franklin Falls|Denny Creek|Asahel/i, spotId: 'snoqualmie', priority: 2 },
+    { match: /Stampede Pass|Cabin Creek|Price Creek/i, spotId: 'cabin_creek', priority: 1 },
     { match: /Hyak/i, spotId: 'hyak', priority: 2 },
-    { match: /Easton|Cabin Creek|Price Creek|Stampede/i, spotId: 'cabin_creek', priority: 2 },
+    { match: /Franklin Falls|Denny Creek|Asahel/i, spotId: 'snoqualmie', priority: 2 },
   ];
 
   const cams = [];
@@ -83,6 +92,7 @@ export function parseWsdotCamsAndWeather(camsJson, wxJson) {
     const title = String(a.CameraTitle || '').trim();
     const img = String(a.ImageURL || '').trim();
     if (!title || !img || seen.has(img)) continue;
+    if (excludedPatterns.some((re) => re.test(title) || re.test(img))) continue;
     const rule = priorityTitles.find((r) => r.match.test(title));
     if (!rule) continue;
     seen.add(img);
@@ -103,7 +113,12 @@ export function parseWsdotCamsAndWeather(camsJson, wxJson) {
           : 'https://wsdot.com/travel/real-time/mountainpasses/snoqualmie',
     });
   }
-  cams.sort((a, b) => a.priority - b.priority || a.title.localeCompare(b.title));
+  const sortCams = (arr) => arr.sort((a, b) => a.priority - b.priority || a.title.localeCompare(b.title));
+  // Balance corridors explicitly so alphabetical I-90 sorting never starves US-2 Stevens Pass cams
+  const us2Cams = sortCams(cams.filter((c) => c.corridor === 'US-2')).slice(0, 4);
+  const i90SnoqCams = sortCams(cams.filter((c) => c.spotId === 'snoqualmie')).slice(0, 5);
+  const i90XcCams = sortCams(cams.filter((c) => c.spotId === 'cabin_creek' || c.spotId === 'hyak')).slice(0, 5);
+  const balancedCams = [...us2Cams, ...i90SnoqCams, ...i90XcCams];
 
   const weatherStations = (wxJson?.features || [])
     .map((f) => {
@@ -125,7 +140,7 @@ export function parseWsdotCamsAndWeather(camsJson, wxJson) {
     })
     .filter((w) => w.name && (w.tempF != null || w.windMph != null));
 
-  return { cams: cams.slice(0, 12), weatherStations };
+  return { cams: balancedCams, weatherStations };
 }
 
 async function fetchRouteForDest(dest, tomtomKey) {
@@ -207,7 +222,7 @@ async function fetchRouteForDest(dest, tomtomKey) {
 
 export async function onRequestGet({ request, env, waitUntil }) {
   const tomtomKey = env?.TOMTOM_API_KEY || '';
-  const cacheUrl = `https://cache.pnw-snow.internal/api/drive/v2?tt=${tomtomKey ? '1' : '0'}`;
+  const cacheUrl = `https://cache.pnw-snow.internal/api/drive/v3?tt=${tomtomKey ? '1' : '0'}`;
 
   return withEdgeCache(request, waitUntil, cacheUrl, 180, async () => {
     const [passesRes, alertsRes, camsRes, wxRes, ...routeResults] = await Promise.allSettled([

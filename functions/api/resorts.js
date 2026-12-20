@@ -434,11 +434,40 @@ export function parseNwsAlerts(geojson) {
   }));
 }
 
+async function probeBrownriceCamHealth(cam) {
+  const sn = (cam.embedUrl || '').split('/embed/')[1]?.split('?')[0] || '';
+  if (!sn) return cam;
+  const snapshotUrl = `https://player.brownrice.com/snapshot/${sn}`;
+  const degrade = (reason) => ({
+    ...cam,
+    kind: 'image',
+    imageUrl: `/api/cam-proxy?url=${encodeURIComponent(snapshotUrl)}`,
+    fallbackUrl: snapshotUrl,
+    streamOffline: true,
+    streamNotice: reason || 'Live stream offline upstream · showing last snapshot',
+  });
+  try {
+    const embedRes = await fetchWithTimeout(cam.embedUrl, { headers: { 'user-agent': BROWSER_UA } }, 2800);
+    if (!embedRes.ok) return degrade('Live stream embed unavailable · showing last snapshot');
+    const html = await embedRes.text();
+    const m3u8Match = html.match(/https:\/\/[^"'\\\s]+\.m3u8[^"'\\\s]*/i);
+    if (!m3u8Match) return cam;
+    // Check both HLS availability (404) AND valid browser TLS certificate chain (streamer3/streamer8 missing intermediate)
+    const hlsRes = await fetchWithTimeout(m3u8Match[0], { headers: { 'user-agent': BROWSER_UA } }, 2800);
+    if (!hlsRes.ok) {
+      return degrade(`Live stream offline upstream (HTTP ${hlsRes.status}) · showing last snapshot`);
+    }
+    return cam;
+  } catch {
+    return degrade('Live stream offline / TLS error upstream · showing last snapshot');
+  }
+}
+
 export async function onRequestGet({ request, waitUntil }) {
   return withEdgeCache(
     request,
     waitUntil,
-    'https://cache.pnw-snow.internal/api/resorts/v3',
+    'https://cache.pnw-snow.internal/api/resorts/v4',
     180,
     async () => {
       const [
@@ -449,6 +478,7 @@ export async function onRequestGet({ request, waitUntil }) {
         nwacRes,
         nwsStevensRes,
         nwsSnoqRes,
+        stevensCamsHealthRes,
       ] = await Promise.allSettled([
         fetchWithTimeout('https://www.summitatsnoqualmie.com/api/reportpal?resortName=ss&useReportPal=true', {
           headers: { 'user-agent': BROWSER_UA },
@@ -471,6 +501,7 @@ export async function onRequestGet({ request, waitUntil }) {
         fetchWithTimeout('https://api.weather.gov/alerts/active?point=47.4204,-121.4138', {
           headers: { accept: 'application/geo+json', 'user-agent': '(pnw-snow-hub, antigravitywhispers@gmail.com)' },
         }),
+        Promise.all(STEVENS_LIVE_CAMS.map((c) => probeBrownriceCamHealth(c))),
       ]);
 
       const errors = [];
@@ -583,6 +614,11 @@ export async function onRequestGet({ request, waitUntil }) {
         } catch {}
       }
 
+      const resolvedStevensCams =
+        stevensCamsHealthRes.status === 'fulfilled' && Array.isArray(stevensCamsHealthRes.value)
+          ? stevensCamsHealthRes.value
+          : STEVENS_LIVE_CAMS;
+
       return jsonResponse(
         {
           fetchedAtIso: new Date().toISOString(),
@@ -592,7 +628,7 @@ export async function onRequestGet({ request, waitUntil }) {
           },
           grooming,
           cams: {
-            stevens: STEVENS_LIVE_CAMS,
+            stevens: resolvedStevensCams,
             snoqualmie: SNOQUALMIE_LIVE_CAMS,
           },
           nwac,

@@ -39,6 +39,105 @@ function fmtDayTick(iso) {
 }
 
 /**
+ * Shared theme-aware Cascades topographic backdrop (Puget Sound, Lake Washington,
+ * foothill/alpine/crest elevation bands, contours, river ribbons, and stylized peaks).
+ */
+function renderCascadesBackdrop(W, H, proj, idPrefix) {
+  const poly = (coords) => coords.map(([lo, la]) => proj(lo, la).map((v) => v.toFixed(1)).join(',')).join(' ');
+
+  // Puget Sound & Lake Washington water shapes on west edge
+  const pugetSound = poly([
+    [-122.45, 47.98], [-122.29, 47.92], [-122.34, 47.79], [-122.39, 47.66],
+    [-122.35, 47.55], [-122.38, 47.40], [-122.42, 47.12], [-122.55, 47.12], [-122.55, 47.98],
+  ]);
+  const lakeWa = poly([
+    [-122.27, 47.76], [-122.21, 47.74], [-122.21, 47.66], [-122.23, 47.58],
+    [-122.21, 47.51], [-122.25, 47.50], [-122.27, 47.61], [-122.28, 47.70],
+  ]);
+  const lakeSammamish = poly([
+    [-122.10, 47.66], [-122.07, 47.64], [-122.06, 47.56], [-122.09, 47.55], [-122.11, 47.62],
+  ]);
+
+  // Elevation terrain bands: Foothills -> Alpine -> High Cascade Crest
+  const foothills = poly([
+    [-121.95, 47.98], [-121.86, 47.80], [-121.82, 47.63], [-121.75, 47.46],
+    [-121.70, 47.28], [-121.65, 47.10], [-120.80, 47.10], [-120.80, 47.98],
+  ]);
+  const alpine = poly([
+    [-121.66, 47.98], [-121.58, 47.82], [-121.54, 47.66], [-121.48, 47.50],
+    [-121.44, 47.34], [-121.38, 47.10], [-120.80, 47.10], [-120.80, 47.98],
+  ]);
+  const highCrest = poly([
+    [-121.34, 47.98], [-121.24, 47.82], [-121.28, 47.65], [-121.35, 47.48],
+    [-121.26, 47.30], [-121.18, 47.10], [-120.92, 47.10], [-120.98, 47.42],
+    [-120.94, 47.72], [-120.98, 47.98],
+  ]);
+
+  // Stylized Skykomish & Snoqualmie river ribbons
+  const skyRiver = poly([
+    [-122.15, 47.86], [-121.95, 47.85], [-121.78, 47.86], [-121.55, 47.80], [-121.35, 47.71],
+  ]);
+  const snoqRiver = poly([
+    [-121.94, 47.74], [-121.91, 47.62], [-121.82, 47.53], [-121.62, 47.45], [-121.46, 47.42],
+  ]);
+
+  // Stylized mountain peak markers (positioned cleanly away from highway lines & spot pills)
+  const peaks = [
+    { lon: -121.58, lat: 47.77, label: 'Mt Index' },
+    { lon: -121.75, lat: 47.58, label: 'Mt Si' },
+    { lon: -121.17, lat: 47.57, label: 'Mt Daniel' },
+    { lon: -121.14, lat: 47.84, label: '' },
+    { lon: -121.20, lat: 47.23, label: '' },
+  ];
+  const peakSvg = peaks
+    .map((pk) => {
+      const [px, py] = proj(pk.lon, pk.lat);
+      return `<g opacity="0.7">
+        <polygon points="${px.toFixed(1)},${(py - 7).toFixed(1)} ${(px - 7).toFixed(1)},${(py + 5).toFixed(1)} ${(px + 7).toFixed(1)},${(py + 5).toFixed(1)}" fill="var(--map-peak)"/>
+        <polygon points="${px.toFixed(1)},${(py - 7).toFixed(1)} ${(px - 2.6).toFixed(1)},${(py - 2.4).toFixed(1)} ${(px + 2.6).toFixed(1)},${(py - 2.4).toFixed(1)}" fill="var(--surface)" opacity="0.8"/>
+        ${pk.label ? `<text x="${px.toFixed(1)}" y="${(py + 14).toFixed(1)}" text-anchor="middle" fill="var(--muted)" font-size="8.5" font-weight="600" opacity="0.85">${pk.label}</text>` : ''}
+      </g>`;
+    })
+    .join('');
+
+  // Subtle lat/lon topo grid lines
+  const gridLines = [-122.0, -121.5, -121.0]
+    .map((lo) => {
+      const [gx] = proj(lo, 47.5);
+      return `<line x1="${gx.toFixed(1)}" y1="0" x2="${gx.toFixed(1)}" y2="${H}" stroke="var(--map-contour)" stroke-width="0.7" stroke-dasharray="2 5"/>`;
+    })
+    .join('');
+
+  const [crestX, crestY] = proj(-121.24, 47.65);
+  const [soundX, soundY] = proj(-122.33, 47.36);
+
+  return `
+    <defs>
+      <clipPath id="${idPrefix}-clip"><rect width="${W}" height="${H}" rx="12"/></clipPath>
+    </defs>
+    <g clip-path="url(#${idPrefix}-clip)">
+      <rect width="${W}" height="${H}" fill="var(--map-land)"/>
+      <polygon points="${foothills}" fill="var(--map-foothill)"/>
+      <polygon points="${alpine}" fill="var(--map-alpine)"/>
+      <polygon points="${highCrest}" fill="var(--map-crest-snow)"/>
+      <polyline points="${foothills}" fill="none" stroke="var(--map-contour)" stroke-width="1"/>
+      <polyline points="${alpine}" fill="none" stroke="var(--map-contour)" stroke-width="1"/>
+      <polyline points="${highCrest}" fill="none" stroke="var(--map-contour)" stroke-width="1" stroke-dasharray="4 3"/>
+      <polygon points="${pugetSound}" fill="var(--map-water)"/>
+      <polygon points="${lakeWa}" fill="var(--map-water)"/>
+      <polygon points="${lakeSammamish}" fill="var(--map-water)"/>
+      <polyline points="${skyRiver}" fill="none" stroke="var(--map-river)" stroke-width="1.6" stroke-linecap="round"/>
+      <polyline points="${snoqRiver}" fill="none" stroke="var(--map-river)" stroke-width="1.6" stroke-linecap="round"/>
+      ${gridLines}
+      ${peakSvg}
+      <text x="${Math.max(10, soundX).toFixed(1)}" y="${soundY.toFixed(1)}" fill="var(--muted)" font-size="8.5" font-weight="700" opacity="0.65" transform="rotate(-82 ${Math.max(10, soundX).toFixed(1)} ${soundY.toFixed(1)})">PUGET SOUND</text>
+      <text x="${Math.min(W - 88, crestX).toFixed(1)}" y="${Math.max(16, crestY).toFixed(1)}" fill="var(--muted)" font-size="9" font-weight="800" letter-spacing="0.06em" opacity="0.72">CASCADE CREST</text>
+    </g>
+    <rect width="${W}" height="${H}" rx="12" fill="none" stroke="var(--border)" stroke-width="1"/>
+  `;
+}
+
+/**
  * Pure-SVG Geographic Cascades & I-90/US-2 Spot Overview Map with iterative collision-push.
  */
 export function renderCascadesMap(spotSummaries = [], selectedSpotId = 'stevens') {
@@ -121,17 +220,23 @@ export function renderCascadesMap(spotSummaries = [], selectedSpotId = 'stevens'
     return '#475569';
   };
 
+  const [u2x, u2y] = proj(-121.82, 47.83);
+  const [i90x, i90y] = proj(-121.86, 47.49);
+
   return `<svg class="svg-map" viewBox="0 0 ${W} ${H}" role="img" aria-label="PNW Snow Corridor Map">
-    <rect width="${W}" height="${H}" rx="12" fill="var(--surface-2)"/>
-    <!-- Cascade crest subtle ridge -->
-    <path d="M 380 10 Q 430 90 415 150 T 465 250" fill="none" stroke="var(--border)" stroke-width="2" stroke-dasharray="5 5"/>
-    <text x="430" y="24" fill="var(--muted)" font-size="10" font-weight="600">CASCADE CREST</text>
+    ${renderCascadesBackdrop(W, H, proj, 'cascades-map')}
 
     <!-- Highway corridors -->
-    <polyline points="${us2Pts}" fill="none" stroke="#38bdf8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.72"/>
-    <polyline points="${i90Pts}" fill="none" stroke="#818cf8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.72"/>
-    <text x="230" y="50" fill="#0284c7" font-size="11" font-weight="700">US-2</text>
-    <text x="210" y="160" fill="#6366f1" font-size="11" font-weight="700">I-90</text>
+    <polyline points="${us2Pts}" fill="none" stroke="var(--surface)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.65"/>
+    <polyline points="${us2Pts}" fill="none" stroke="#0284c7" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>
+    <polyline points="${i90Pts}" fill="none" stroke="var(--surface)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.65"/>
+    <polyline points="${i90Pts}" fill="none" stroke="#6366f1" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>
+    <g>
+      <rect x="${(u2x - 19).toFixed(1)}" y="${(u2y - 17).toFixed(1)}" width="38" height="16" rx="5" fill="var(--surface)" stroke="#0284c7" stroke-width="1.2"/>
+      <text x="${u2x.toFixed(1)}" y="${(u2y - 5.5).toFixed(1)}" text-anchor="middle" fill="#0284c7" font-size="9.5" font-weight="800">US-2</text>
+      <rect x="${(i90x - 17).toFixed(1)}" y="${(i90y + 6).toFixed(1)}" width="34" height="16" rx="5" fill="var(--surface)" stroke="#6366f1" stroke-width="1.2"/>
+      <text x="${i90x.toFixed(1)}" y="${(i90y + 17.5).toFixed(1)}" text-anchor="middle" fill="#6366f1" font-size="9.5" font-weight="800">I-90</text>
+    </g>
 
     <!-- Kirkland origin -->
     <circle cx="${kx}" cy="${ky}" r="6" fill="#0f172a" stroke="#38bdf8" stroke-width="2.5"/>
@@ -648,9 +753,18 @@ export function renderDriveRouteMap(routes = {}, selectedDestId = 'stevens') {
     </g>`;
   }).join('');
 
+  const [u2x, u2y] = proj(-121.82, 47.84);
+  const [i90x, i90y] = proj(-121.86, 47.49);
+
   return `<svg class="svg-map" viewBox="0 0 ${W} ${H}" role="img" aria-label="Kirkland Driving Route Map">
-    <rect width="${W}" height="${H}" rx="12" fill="var(--surface-2)"/>
+    ${renderCascadesBackdrop(W, H, proj, 'drive-map')}
     ${routeLines}
+    <g>
+      <rect x="${(u2x - 19).toFixed(1)}" y="${(u2y - 16).toFixed(1)}" width="38" height="15" rx="5" fill="var(--surface)" stroke="#0284c7" stroke-width="1.2"/>
+      <text x="${u2x.toFixed(1)}" y="${(u2y - 5).toFixed(1)}" text-anchor="middle" fill="#0284c7" font-size="9" font-weight="800">US-2</text>
+      <rect x="${(i90x - 17).toFixed(1)}" y="${(i90y + 7).toFixed(1)}" width="34" height="15" rx="5" fill="var(--surface)" stroke="#6366f1" stroke-width="1.2"/>
+      <text x="${i90x.toFixed(1)}" y="${(i90y + 18).toFixed(1)}" text-anchor="middle" fill="#6366f1" font-size="9" font-weight="800">I-90</text>
+    </g>
     <circle cx="${kx.toFixed(1)}" cy="${ky.toFixed(1)}" r="6.5" fill="#10b981" stroke="var(--surface)" stroke-width="2.5"/>
     <rect x="${(kx - 28).toFixed(1)}" y="${(ky + 11).toFixed(1)}" width="74" height="20" rx="6" fill="var(--surface)" stroke="var(--border)"/>
     <text x="${(kx + 9).toFixed(1)}" y="${(ky + 24.5).toFixed(1)}" text-anchor="middle" fill="var(--text)" font-size="10.5" font-weight="700">Kirkland</text>
