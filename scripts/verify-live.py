@@ -231,7 +231,17 @@ def main():
             shot(f"live_desktop_{tab}")
             print(f"  [PASS] Live Desktop [{tab}] ({info['sw']}/{info['iw']}, 0 errors)")
 
-        js("document.querySelector('.desktop-nav [data-tab=\"now\"]')?.click(); document.getElementById('theme-toggle')?.click();")
+        # Scroll to AI & Reddit Conditions Briefing card on Now tab and capture live proof
+        js("""
+          document.querySelector('.desktop-nav [data-tab="now"]')?.click();
+          const card = Array.from(document.querySelectorAll('#tab-now .card')).find((c) => /AI & Reddit/.test(c.textContent || ''));
+          if (card) { card.scrollIntoView({ behavior: 'instant', block: 'start' }); window.scrollBy(0, -16); }
+        """)
+        time.sleep(0.5)
+        shot("live_desktop_ai_briefing")
+        print("  [PASS] Live Desktop [AI & Reddit briefing card]")
+
+        js("window.scrollTo(0, 0); document.getElementById('theme-toggle')?.click();")
         time.sleep(0.5)
         shot("live_desktop_now_dusk")
         client.cmd("WebDriver:SetWindowRect", {"width": 390, "height": 844})
