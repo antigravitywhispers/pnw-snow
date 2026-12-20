@@ -490,15 +490,31 @@ export const TEST_CASES = [
       const rDiff = await recordTriggerRequest(env, 'gpt-oss-120b', t0 + 11 * 60_000);
       assertEqual(rDiff.ok, true, 'different model must not be blocked by llama cooldown');
 
-      // 4) Saving Gemini Helium briefing must NOT overwrite Llama 3.3 briefing
+      // 4) Saving Gemini Helium briefing must NOT overwrite Llama 3.3 briefing, and automatically takes display priority when fresh!
       await saveUploadedBriefing(env, checkHelium.briefing, t0 + 120_000);
       const stateBoth = await readIntelState(env, t0 + 15 * 60_000);
+      assertEqual(stateBoth.defaultModel, 'gpt-oss-120b', 'default serverless model is gpt-oss-120b');
+      assertEqual(stateBoth.displayDefaultModel, 'gemini-helium', 'fresh helium takes auto-display priority');
       assertEqual(stateBoth.briefingsByModel['llama-3.3-70b']?.headline, 'Storm alert from Llama', 'llama preserved');
       assertEqual(stateBoth.briefingsByModel['gemini-helium']?.headline, 'Helium deep dive verdict', 'helium cached separately');
 
-      // 5) 24h cache expiry removes stale model briefings cleanly
+      // 4b) Saving Gemini Neon XHigh takes priority over Helium while preserving both!
+      const checkNeon = validateAndSanitizeBriefing({
+        generatedAt: new Date(t0 + 180_000).toISOString(),
+        modelKey: 'gemini-neon',
+        model: 'Gemini Neon (XHigh)',
+        headline: 'Neon XHigh priority verdict',
+      });
+      await saveUploadedBriefing(env, checkNeon.briefing, t0 + 180_000);
+      const stateWithNeon = await readIntelState(env, t0 + 20 * 60_000);
+      assertEqual(stateWithNeon.displayDefaultModel, 'gemini-neon', 'fresh neon xhigh takes top auto-display priority');
+      assertEqual(stateWithNeon.briefingsByModel['gemini-helium']?.headline, 'Helium deep dive verdict', 'helium still preserved');
+
+      // 5) 24h cache expiry removes stale model briefings and falls back displayDefaultModel cleanly to serverless default
       const stateExpired = await readIntelState(env, t0 + MODEL_CACHE_TTL_MS + 600_000);
       assertEqual(Boolean(stateExpired.briefingsByModel['gemini-helium']), false, 'helium expires after 24h');
+      assertEqual(Boolean(stateExpired.briefingsByModel['gemini-neon']), false, 'neon expires after 24h');
+      assertEqual(stateExpired.displayDefaultModel, 'gpt-oss-120b', 'falls back to serverless default after 24h');
 
       // 6) Default model switching: allows schedulable serverless models, rejects Antigravity-only Helium for cron
       const setOk = await setDefaultModel(env, 'gemma-4-26b');

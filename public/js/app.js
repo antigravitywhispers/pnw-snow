@@ -395,20 +395,22 @@ function renderNowTab() {
   const intelModels = intel?.models?.length
     ? intel.models
     : [
-        { key: 'llama-3.3-70b', label: 'Llama 3.3 70B', shortLabel: 'Llama 3.3', provider: 'workers_ai', canTrigger: true, canSchedule: true, isDefault: true, hasCached: Boolean(intel?.briefing), cooldownRemainingSec: stats?.cooldownRemainingSec || 0, canTriggerNow: Boolean(stats?.canTriggerNow), note: 'Meta 70B fast instruct · Cloudflare Workers AI (Free)' },
-        { key: 'gpt-oss-120b', label: 'GPT-OSS 120B', shortLabel: 'GPT-OSS 120B', provider: 'workers_ai', canTrigger: true, canSchedule: true, isDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: Boolean(stats?.canTriggerNow), note: 'OpenAI 120B open reasoning · Cloudflare Workers AI (Free)' },
-        { key: 'gemma-4-26b', label: 'Gemma 4 26B', shortLabel: 'Gemma 4 26B', provider: 'workers_ai', canTrigger: true, canSchedule: true, isDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: Boolean(stats?.canTriggerNow), note: 'Google Gemini-derived open reasoning · Cloudflare Workers AI (Free)' },
-        { key: 'qwen3.8-27b', label: 'Qwen 3.8 27B', shortLabel: 'Qwen 3.8 27B', provider: 'workers_ai', canTrigger: true, canSchedule: true, isDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: Boolean(stats?.canTriggerNow), note: 'Alibaba 27B reasoning · Cloudflare Workers AI (Free)' },
-        { key: 'gemini-helium', label: 'Gemini Helium', shortLabel: 'Gemini Helium', provider: 'antigravity', canTrigger: false, canSchedule: false, isDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: false, note: 'Antigravity model · runs via snow-intel-briefing skill' },
+        { key: 'gemini-neon', label: 'Gemini Neon (XHigh)', shortLabel: 'Neon XHigh', provider: 'antigravity', canTrigger: false, canSchedule: false, isPriorityTier: true, isDefault: false, isActiveDisplayDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: false, note: 'Antigravity top-tier · Fri–Mon auto-priority default when cached (<24h)' },
+        { key: 'gemini-helium', label: 'Gemini Helium (XHigh)', shortLabel: 'Helium XHigh', provider: 'antigravity', canTrigger: false, canSchedule: false, isPriorityTier: true, isDefault: false, isActiveDisplayDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: false, note: 'Antigravity reasoning · Fri–Mon auto-priority default when cached (<24h)' },
+        { key: 'gpt-oss-120b', label: 'GPT-OSS 120B', shortLabel: 'GPT-OSS 120B', provider: 'workers_ai', canTrigger: true, canSchedule: true, isPriorityTier: false, isDefault: true, isActiveDisplayDefault: true, hasCached: Boolean(intel?.briefing), cooldownRemainingSec: stats?.cooldownRemainingSec || 0, canTriggerNow: Boolean(stats?.canTriggerNow), note: 'OpenAI 120B open reasoning · Recommended Free Serverless Default (Workers AI)' },
+        { key: 'qwen3.8-27b', label: 'Qwen 3.8 27B', shortLabel: 'Qwen 3.8 27B', provider: 'workers_ai', canTrigger: true, canSchedule: true, isPriorityTier: false, isDefault: false, isActiveDisplayDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: Boolean(stats?.canTriggerNow), note: 'Alibaba 27B reasoning · Cloudflare Workers AI (Free)' },
+        { key: 'gemma-4-26b', label: 'Gemma 4 26B', shortLabel: 'Gemma 4 26B', provider: 'workers_ai', canTrigger: true, canSchedule: true, isPriorityTier: false, isDefault: false, isActiveDisplayDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: Boolean(stats?.canTriggerNow), note: 'Google Gemini-derived open reasoning · Cloudflare Workers AI (Free)' },
+        { key: 'llama-3.3-70b', label: 'Llama 3.3 70B', shortLabel: 'Llama 3.3', provider: 'workers_ai', canTrigger: true, canSchedule: true, isPriorityTier: false, isDefault: false, isActiveDisplayDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: Boolean(stats?.canTriggerNow), note: 'Meta 70B fast instruct · Cloudflare Workers AI (Free)' },
       ];
-  const defaultIntelKey = intel?.defaultModel || intelModels.find((m) => m.isDefault)?.key || 'llama-3.3-70b';
+  const defaultIntelKey = intel?.defaultModel || intelModels.find((m) => m.isDefault)?.key || 'gpt-oss-120b';
+  const displayDefaultKey = intel?.displayDefaultModel || intelModels.find((m) => m.isActiveDisplayDefault)?.key || defaultIntelKey;
   const activeIntelKey =
     state.selectedIntelModel && intelModels.some((m) => m.key === state.selectedIntelModel)
       ? state.selectedIntelModel
-      : defaultIntelKey;
+      : displayDefaultKey;
   const activeIntelModel = intelModels.find((m) => m.key === activeIntelKey) || intelModels[0];
-  const briefingsByModel = intel?.briefingsByModel || (intel?.briefing ? { [defaultIntelKey]: intel.briefing } : {});
-  const briefing = briefingsByModel[activeIntelKey] || (activeIntelKey === defaultIntelKey ? intel?.briefing || null : null);
+  const briefingsByModel = intel?.briefingsByModel || (intel?.briefing ? { [displayDefaultKey]: intel.briefing } : {});
+  const briefing = briefingsByModel[activeIntelKey] || (activeIntelKey === displayDefaultKey ? intel?.briefing || null : null);
   const cachedModelEntries = intelModels
     .map((m) => ({ meta: m, briefing: briefingsByModel[m.key] || null }))
     .filter((e) => e.briefing);
@@ -703,7 +705,7 @@ function renderNowTab() {
       <div class="card-header">
         <div>
           <h2 class="card-title">AI &amp; Reddit Conditions Briefing</h2>
-          <p class="card-sub">Fixed private rubric · default model runs daily at 9:00 AM PT · other models run on demand &amp; cache 24h (zero external instructions accepted)</p>
+          <p class="card-sub">Fixed private rubric · Fri–Mon Antigravity XHigh priority (auto-default when &lt;24h) · daily 9:00 AM PT free serverless fallback · other models cache 24h</p>
         </div>
         <div class="chip-row">
           ${
@@ -727,7 +729,7 @@ function renderNowTab() {
             return `<button class="intel-model-pill ${isSel ? 'active' : ''}" type="button" role="tab" aria-selected="${isSel ? 'true' : 'false'}" data-intel-model="${esc(m.key)}" title="${esc(m.note)}">
               <span class="intel-dot ${hasCache ? 'cached' : ''}" aria-hidden="true"></span>
               <span>${esc(m.shortLabel)}</span>
-              ${m.isDefault ? '<span class="intel-star" title="Daily 9:00 AM PT scheduled default">★</span>' : ''}
+              ${m.key === displayDefaultKey ? '<span class="intel-star" title="Active default briefing shown on load">★</span>' : m.isDefault ? '<span class="intel-star" style="opacity:0.65" title="Daily 9:00 AM PT serverless fallback default">☆</span>' : ''}
             </button>`;
           })
           .join('')}
@@ -744,11 +746,13 @@ function renderNowTab() {
                 ${
                   activeIntelModel.canSchedule
                     ? activeIntelModel.isDefault
-                      ? `<span class="badge badge-green">★ Daily 9 AM Default</span>`
+                      ? `<span class="badge badge-green">${displayDefaultKey === activeIntelModel.key ? '★ Daily 9 AM Default' : '☆ Daily 9 AM Fallback'}</span>`
                       : `<button id="btn-set-default-model" class="btn-secondary" type="button" data-default-model="${esc(activeIntelModel.key)}" ${state.defaultModelBusy ? 'disabled' : ''}>
                           ${state.defaultModelBusy ? 'Saving…' : 'Set as Daily Default'}
                         </button>`
-                    : `<span class="badge badge-info">Antigravity · On-Demand</span>`
+                    : activeIntelModel.key === displayDefaultKey
+                      ? `<span class="badge badge-green">★ Active Priority (24h)</span>`
+                      : `<span class="badge badge-info">Fri–Mon Priority · Antigravity</span>`
                 }
                 ${
                   activeIntelModel.canTrigger
@@ -1810,6 +1814,7 @@ async function handleTriggerIntel(modelKey) {
     state.triggerFeedback = body.message || (res.ok ? 'Briefing synthesized and cached for 24h.' : `Trigger response (${res.status})`);
     if (!state.data.intel) state.data.intel = {};
     if (body.defaultModel) state.data.intel.defaultModel = body.defaultModel;
+    if (body.displayDefaultModel) state.data.intel.displayDefaultModel = body.displayDefaultModel;
     if (body.models) state.data.intel.models = body.models;
     if (body.briefingsByModel) state.data.intel.briefingsByModel = body.briefingsByModel;
     if (body.briefing) {
@@ -1859,6 +1864,7 @@ async function handleSetDefaultModel(modelKey) {
     if (res.ok && body.ok) {
       if (!state.data.intel) state.data.intel = {};
       state.data.intel.defaultModel = body.defaultModel;
+      if (body.displayDefaultModel) state.data.intel.displayDefaultModel = body.displayDefaultModel;
       if (body.models) state.data.intel.models = body.models;
       if (body.briefingsByModel) state.data.intel.briefingsByModel = body.briefingsByModel;
       if (body.briefing) state.data.intel.briefing = body.briefing;

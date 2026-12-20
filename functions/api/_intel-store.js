@@ -6,18 +6,33 @@ export const MODEL_CACHE_TTL_SEC = 86400;
 export const DAILY_ON_DEMAND_CAP = 12; // allows comparing all models while well inside free daily Neurons
 export const DAILY_TOTAL_CAP = 13; // + 1 daily scheduled default run
 
-export const DEFAULT_MODEL_KEY = 'llama-3.3-70b';
+export const DEFAULT_MODEL_KEY = 'gpt-oss-120b';
+
+// Priority order for automatic display when fresh (<24h): Fri-Mon Antigravity XHigh briefings take precedence over the daily serverless default.
+export const PRIORITY_DISPLAY_KEYS = ['gemini-neon', 'gemini-helium'];
 
 export const INTEL_MODELS = [
   {
-    key: 'llama-3.3-70b',
-    label: 'Llama 3.3 70B',
-    shortLabel: 'Llama 3.3',
-    provider: 'workers_ai',
-    cfModel: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-    canTrigger: true,
-    canSchedule: true,
-    note: 'Meta 70B fast instruct · Cloudflare Workers AI (Free)',
+    key: 'gemini-neon',
+    label: 'Gemini Neon (XHigh)',
+    shortLabel: 'Neon XHigh',
+    provider: 'antigravity',
+    cfModel: null,
+    canTrigger: false,
+    canSchedule: false,
+    isPriorityTier: true,
+    note: 'Antigravity top-tier · Fri–Mon auto-priority default when cached (<24h)',
+  },
+  {
+    key: 'gemini-helium',
+    label: 'Gemini Helium (XHigh)',
+    shortLabel: 'Helium XHigh',
+    provider: 'antigravity',
+    cfModel: null,
+    canTrigger: false,
+    canSchedule: false,
+    isPriorityTier: true,
+    note: 'Antigravity reasoning · Fri–Mon auto-priority default when cached (<24h)',
   },
   {
     key: 'gpt-oss-120b',
@@ -27,17 +42,8 @@ export const INTEL_MODELS = [
     cfModel: '@cf/openai/gpt-oss-120b',
     canTrigger: true,
     canSchedule: true,
-    note: 'OpenAI 120B open reasoning · Cloudflare Workers AI (Free)',
-  },
-  {
-    key: 'gemma-4-26b',
-    label: 'Gemma 4 26B',
-    shortLabel: 'Gemma 4 26B',
-    provider: 'workers_ai',
-    cfModel: '@cf/google/gemma-4-26b-a4b-it',
-    canTrigger: true,
-    canSchedule: true,
-    note: 'Google Gemini-derived open reasoning · Cloudflare Workers AI (Free)',
+    isPriorityTier: false,
+    note: 'OpenAI 120B open reasoning · Recommended Free Serverless Default (Workers AI)',
   },
   {
     key: 'qwen3.8-27b',
@@ -47,17 +53,30 @@ export const INTEL_MODELS = [
     cfModel: '@cf/qwen/qwen3.8-27b',
     canTrigger: true,
     canSchedule: true,
+    isPriorityTier: false,
     note: 'Alibaba 27B reasoning · Cloudflare Workers AI (Free)',
   },
   {
-    key: 'gemini-helium',
-    label: 'Gemini Helium',
-    shortLabel: 'Gemini Helium',
-    provider: 'antigravity',
-    cfModel: null,
-    canTrigger: false,
-    canSchedule: false,
-    note: 'Antigravity model · runs via snow-intel-briefing skill',
+    key: 'gemma-4-26b',
+    label: 'Gemma 4 26B',
+    shortLabel: 'Gemma 4 26B',
+    provider: 'workers_ai',
+    cfModel: '@cf/google/gemma-4-26b-a4b-it',
+    canTrigger: true,
+    canSchedule: true,
+    isPriorityTier: false,
+    note: 'Google Gemini-derived open reasoning · Cloudflare Workers AI (Free)',
+  },
+  {
+    key: 'llama-3.3-70b',
+    label: 'Llama 3.3 70B',
+    shortLabel: 'Llama 3.3',
+    provider: 'workers_ai',
+    cfModel: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    canTrigger: true,
+    canSchedule: true,
+    isPriorityTier: false,
+    note: 'Meta 70B fast instruct · Cloudflare Workers AI (Free)',
   },
 ];
 
@@ -77,12 +96,20 @@ export function resolveModelKey(rawKey, rawModelLabel = '') {
     return rawKey.trim();
   }
   const low = String(rawModelLabel || '').toLowerCase();
+  if (low.includes('neon')) return 'gemini-neon';
   if (low.includes('helium')) return 'gemini-helium';
   if (low.includes('gpt-oss')) return 'gpt-oss-120b';
   if (low.includes('gemma-4') || low.includes('gemma 4')) return 'gemma-4-26b';
   if (low.includes('qwen')) return 'qwen3.8-27b';
   if (low.includes('llama')) return 'llama-3.3-70b';
   return DEFAULT_MODEL_KEY;
+}
+
+export function resolveDisplayDefaultModel(briefingsByModel, scheduledDefaultModel) {
+  for (const pk of PRIORITY_DISPLAY_KEYS) {
+    if (briefingsByModel && briefingsByModel[pk]) return pk;
+  }
+  return scheduledDefaultModel || DEFAULT_MODEL_KEY;
 }
 
 function cleanStr(v, maxLen = 280) {
@@ -230,6 +257,7 @@ export async function readIntelState(env, nowMs = Date.now()) {
       kvConfigured: false,
       triggerEnabled: env?.INTEL_TRIGGER_ENABLED !== 'false',
       defaultModel: DEFAULT_MODEL_KEY,
+      displayDefaultModel: DEFAULT_MODEL_KEY,
       briefingsByModel: {},
       briefing: null,
       pending: null,
@@ -273,12 +301,15 @@ export async function readIntelState(env, nowMs = Date.now()) {
     lastTriggerByModel: { ...(stats?.lastTriggerByModel || {}) },
   };
 
+  const displayDefaultModel = resolveDisplayDefaultModel(briefingsByModel, cleanDefault);
+
   return {
     kvConfigured: true,
     triggerEnabled: env?.INTEL_TRIGGER_ENABLED !== 'false',
     defaultModel: cleanDefault,
+    displayDefaultModel,
     briefingsByModel,
-    briefing: briefingsByModel[cleanDefault] || latest || null,
+    briefing: briefingsByModel[displayDefaultModel] || briefingsByModel[cleanDefault] || latest || null,
     pending: pending || null,
     stats: normalizedStats,
   };
@@ -351,8 +382,10 @@ export function buildModelsPayload(state, nowMs = Date.now()) {
       provider: m.provider,
       canTrigger: m.canTrigger,
       canSchedule: m.canSchedule,
+      isPriorityTier: Boolean(m.isPriorityTier),
       note: m.note,
       isDefault: m.key === state.defaultModel,
+      isActiveDisplayDefault: m.key === (state.displayDefaultModel || state.defaultModel),
       hasCached: Boolean(cached),
       generatedAt: cached?.generatedAt || null,
       cachedUntilIso: cached?.cachedUntilIso || (cached?.generatedAt ? new Date(Date.parse(cached.generatedAt) + MODEL_CACHE_TTL_MS).toISOString() : null),
@@ -388,6 +421,7 @@ export async function setDefaultModel(env, modelKey) {
     ok: true,
     status: 200,
     defaultModel: freshState.defaultModel,
+    displayDefaultModel: freshState.displayDefaultModel,
     models: buildModelsPayload(freshState),
     briefingsByModel: freshState.briefingsByModel,
     briefing: freshState.briefing,
@@ -545,6 +579,7 @@ export async function saveUploadedBriefing(env, briefing, nowMs = Date.now()) {
     modelKey,
     briefing: storedBriefing,
     defaultModel: freshState.defaultModel,
+    displayDefaultModel: freshState.displayDefaultModel,
     models: buildModelsPayload(freshState, nowMs),
     briefingsByModel: freshState.briefingsByModel,
     summary: summarizeStats(freshState.stats, null, nowMs, freshState.defaultModel),

@@ -74,6 +74,7 @@ export async function onRequestPost({ request, env }) {
             message: `Fresh ${meta?.label || targetKey} briefing synthesized (cached 24h)!`,
             briefing: data.briefing || freshState.briefingsByModel[targetKey] || freshState.briefing,
             defaultModel: freshState.defaultModel,
+            displayDefaultModel: freshState.displayDefaultModel,
             models: buildModelsPayload(freshState),
             briefingsByModel: freshState.briefingsByModel,
             summary: summarizeStats(freshState.stats, freshState.pending, Date.now(), freshState.defaultModel),
