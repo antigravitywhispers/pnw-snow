@@ -3,8 +3,8 @@ import { fetchWithTimeout, jsonResponse, parsePacificWallClockToIso, mToFt, roun
 const SPOT_COORDS = {
   stevens: { lat: 47.7448, lon: -121.089, elevM: 1238, baseElevFt: 4061 },
   snoqualmie: { lat: 47.4204, lon: -121.4138, elevM: 945, baseElevFt: 3000 },
-  cabin_creek: { lat: 47.2572, lon: -121.2275, elevM: 780, baseElevFt: 2500 },
-  crystal_springs: { lat: 47.2952, lon: -121.318, elevM: 760, baseElevFt: 2420 },
+  cabin_creek: { lat: 47.2965, lon: -121.2886, elevM: 780, baseElevFt: 2500 },
+  crystal_springs: { lat: 47.3073, lon: -121.3186, elevM: 760, baseElevFt: 2420 },
   hyak: { lat: 47.3924, lon: -121.391, elevM: 810, baseElevFt: 2600 },
 };
 

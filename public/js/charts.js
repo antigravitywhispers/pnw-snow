@@ -61,7 +61,7 @@ export function renderCascadesMap(spotSummaries = [], selectedSpotId = 'stevens'
     [-122.2087, 47.6769], [-122.0, 47.84], [-121.65, 47.82], [-121.35, 47.72], [-121.089, 47.7448],
   ].map(([lo, la]) => proj(lo, la).join(',')).join(' ');
   const i90Pts = [
-    [-122.2087, 47.6769], [-122.12, 47.56], [-121.82, 47.49], [-121.4138, 47.4204], [-121.391, 47.3924], [-121.318, 47.2952], [-121.2275, 47.2572],
+    [-122.2087, 47.6769], [-122.12, 47.56], [-121.82, 47.49], [-121.4138, 47.4204], [-121.391, 47.3924], [-121.3186, 47.3073], [-121.2886, 47.2965],
   ].map(([lo, la]) => proj(lo, la).join(',')).join(' ');
 
   // Build label pill positions with iterative collision push so pills never overlap

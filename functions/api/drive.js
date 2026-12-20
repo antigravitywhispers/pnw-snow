@@ -6,8 +6,8 @@ const DESTINATIONS = [
   { id: 'stevens', name: 'Stevens Pass', corridor: 'US-2', lat: 47.7448, lon: -121.089, baseMin: 100, baseMi: 71 },
   { id: 'snoqualmie', name: 'Summit at Snoqualmie', corridor: 'I-90', lat: 47.4204, lon: -121.4138, baseMin: 56, baseMi: 51 },
   { id: 'hyak', name: 'Hyak Sno-Park', corridor: 'I-90', lat: 47.3924, lon: -121.391, baseMin: 59, baseMi: 54 },
-  { id: 'crystal_springs', name: 'Crystal Springs / Erling Stordahl', corridor: 'I-90', lat: 47.2952, lon: -121.318, baseMin: 66, baseMi: 60 },
-  { id: 'cabin_creek', name: 'Cabin Creek Sno-Park', corridor: 'I-90', lat: 47.2572, lon: -121.2275, baseMin: 68, baseMi: 63 },
+  { id: 'crystal_springs', name: 'Crystal Springs / Erling Stordahl', corridor: 'I-90', lat: 47.3073, lon: -121.3186, baseMin: 66, baseMi: 60 },
+  { id: 'cabin_creek', name: 'Cabin Creek Sno-Park', corridor: 'I-90', lat: 47.2965, lon: -121.2886, baseMin: 68, baseMi: 63 },
 ];
 
 export function parseWsdotPassReports(geojson) {
