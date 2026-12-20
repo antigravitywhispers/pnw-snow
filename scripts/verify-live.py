@@ -27,9 +27,8 @@ def curl_timed(base, path):
             f"{base}{path}",
         ],
         capture_output=True,
-        text=True,
     )
-    out = p.stdout
+    out = p.stdout.decode("utf-8", errors="replace")
     body_and_hdr, metrics = out.rsplit("__METRICS__:", 1) if "__METRICS__:" in out else (out, "ERR 0 0 0")
     parts = metrics.strip().split()
     code, size, ttfb, total = parts[0], int(parts[1]), float(parts[2]), float(parts[3])

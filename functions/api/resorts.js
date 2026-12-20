@@ -438,7 +438,7 @@ export async function onRequestGet({ request, waitUntil }) {
   return withEdgeCache(
     request,
     waitUntil,
-    'https://cache.pnw-snow.internal/api/resorts/v2',
+    'https://cache.pnw-snow.internal/api/resorts/v3',
     180,
     async () => {
       const [
@@ -462,7 +462,7 @@ export async function onRequestGet({ request, waitUntil }) {
         fetchWithTimeout('https://www.kongsbergers.org/GroomingReport.html', {
           headers: { 'user-agent': BROWSER_UA },
         }, 12000),
-        fetchWithTimeout('https://api.avalanche.org/v2/public/products/map-layer?center_id=NWAC', {
+        fetchWithTimeout('https://api.avalanche.org/v2/public/products/map-layer/NWAC', {
           headers: { 'user-agent': BROWSER_UA },
         }),
         fetchWithTimeout('https://api.weather.gov/alerts/active?point=47.7448,-121.0890', {
