@@ -10,6 +10,9 @@ import {
   buildWeeklyPlan,
   findForecastWindows,
   findClosestHistoryPoint,
+  computeDailyModelSpread,
+  analyzeRainFreezeCycle,
+  describeFreezeVsTerrain,
   classifyPrecipHour,
   formatFreshness,
   cacheBustUrl,
@@ -589,6 +592,59 @@ export const TEST_CASES = [
       assertEqual(res.cache.stevenspass.length, 1, 'only valid r/stevenspass URL kept');
       assertEqual(res.cache.stevenspass[0].title, 'Lot A full at 8:30', 'strips HTML');
       assertEqual(res.cache.SummitAtSnoqualmie.length, 1, 'valid r/SummitAtSnoqualmie URL kept');
+    },
+  },
+  {
+    name: 'visualization helpers compute multi-model spread, rain-freeze crust states, and freeze-vs-terrain gauges',
+    async fn() {
+      // 1) Multi-model daily spread (min / median / max / confidence)
+      const hrs = Array.from({ length: 24 }, (_, i) => ({
+        dateKey: '2026-12-21',
+        snowfallIn: 0.4,
+        models: {
+          gfs_hrrr: { snowfallIn: 0.5 },      // 12"
+          ecmwf_ifs: { snowfallIn: 0.4 },     // 9.6"
+          gfs_global: { snowfallIn: 0.2 },    // 4.8"
+          gem_hrdps_continental: { snowfallIn: 0.45 }, // 10.8"
+        },
+      }));
+      const sp = computeDailyModelSpread(hrs);
+      assertEqual(sp['2026-12-21'].minSnowIn, 4.8, 'min model total');
+      assertEqual(sp['2026-12-21'].maxSnowIn, 12, 'max model total');
+      assertEqual(sp['2026-12-21'].confidence, 'Wide Spread', '7.2" spread flags Wide Spread');
+
+      // 2) Rain -> Freeze crust cycle detector: exposed vs buried vs clean
+      const t0 = Date.parse('2026-12-19T12:00:00Z');
+      const exposedPts = [
+        { ts: t0, rainIn: 0.12, snowfallIn: 0, tempF: 35, snowDepthIn: 30, windMph: 12, windGustMph: 20 },
+        { ts: t0 + 3600_000, rainIn: 0.14, snowfallIn: 0, tempF: 34, snowDepthIn: 29.5, windMph: 15, windGustMph: 25 },
+        { ts: t0 + 2 * 3600_000, rainIn: 0, snowfallIn: 0.2, tempF: 29, snowDepthIn: 29.5, windMph: 22, windGustMph: 38 },
+        { ts: t0 + 3 * 3600_000, rainIn: 0, snowfallIn: 0.3, tempF: 26, snowDepthIn: 30, windMph: 14, windGustMph: 24 },
+      ];
+      const expRes = analyzeRainFreezeCycle(exposedPts, t0 + 4 * 3600_000, 48);
+      assertEqual(expRes.state, 'exposed', 'rain + freeze + 0.5" snow -> exposed crust');
+      assertEqual(expRes.buried, false);
+      assert(expRes.freezeUpTs === t0 + 2 * 3600_000, 'detects exact freeze-up timestamp');
+
+      const buriedPts = [
+        ...exposedPts.slice(0, 2),
+        { ts: t0 + 2 * 3600_000, rainIn: 0, snowfallIn: 2.0, tempF: 28, snowDepthIn: 31, windMph: 18, windGustMph: 28 },
+        { ts: t0 + 3 * 3600_000, rainIn: 0, snowfallIn: 2.5, tempF: 25, snowDepthIn: 33.5, windMph: 12, windGustMph: 18 },
+      ];
+      const burRes = analyzeRainFreezeCycle(buriedPts, t0 + 4 * 3600_000, 48);
+      assertEqual(burRes.state, 'buried', 'rain + freeze + 4.5" fresh snow -> buried crust');
+      assertEqual(burRes.buried, true);
+
+      const cleanPts = [
+        { ts: t0, rainIn: 0, snowfallIn: 1.5, tempF: 24, snowDepthIn: 50, windMph: 10, windGustMph: 16 },
+        { ts: t0 + 3600_000, rainIn: 0, snowfallIn: 1.5, tempF: 23, snowDepthIn: 52, windMph: 10, windGustMph: 18 },
+      ];
+      assertEqual(analyzeRainFreezeCycle(cleanPts, t0 + 2 * 3600_000, 48).state, 'clean', 'all-snow window is clean');
+
+      // 3) Freeze vs terrain elevation callout (Option B)
+      assertEqual(describeFreezeVsTerrain(2600, 4061).tier, 'cold', 'below base is cold/all-snow');
+      assertEqual(describeFreezeVsTerrain(3180, 3000).tier, 'mix', 'near base is mix');
+      assertEqual(describeFreezeVsTerrain(4800, 4061).tier, 'rain', 'well above base is rain');
     },
   },
 ];

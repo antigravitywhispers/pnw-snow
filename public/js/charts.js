@@ -4,6 +4,7 @@ import {
   SPOTS,
   ORIGIN_KIRKLAND,
   classifyPrecipHour,
+  describeFreezeVsTerrain,
   fmtSnow,
   fmtDepth,
   fmtTemp,
@@ -271,7 +272,98 @@ export function renderCascadesMap(spotSummaries = [], selectedSpotId = 'stevens'
 }
 
 /**
- * Multi-Model 7-Day Forecast SVG Chart (Hourly snowfall + dotted freezing-level curve + linkified S1↓/S2↓ chips).
+ * Option B: Vertical Mini Snow-Stake Gauge + Live 32°F Freezing-Line vs Terrain Band SVG.
+ */
+export function renderSnowStakeGaugeSvg(snap, maxBaseIn = 80, unitSystem = 'imperial') {
+  const maxBase = Math.max(60, Number(maxBaseIn) || 80);
+  const stakeTop = 22;
+  const stakeBot = 112;
+  const stakeH = stakeBot - stakeTop;
+  const yDepth = (v) => stakeBot - (Math.min(maxBase, Math.max(0, v)) / maxBase) * stakeH;
+
+  const hasBase = snap.baseDepthIn != null && Number.isFinite(Number(snap.baseDepthIn));
+  const s48 = Math.max(0, Number(snap.snow48In) || 0);
+  const s24 = Math.max(0, Number(snap.snow24In) || 0);
+  const s12 = Math.max(0, Number(snap.snow12In) || 0);
+  const totalDepth = hasBase ? Math.max(Number(snap.baseDepthIn), s48, s24, s12) : Math.max(s48, s24, s12);
+
+  const baseTopY = yDepth(totalDepth);
+  const settledIn = Math.max(0, totalDepth - s48);
+  const settledTopY = yDepth(settledIn);
+  const y24Start = yDepth(settledIn + Math.max(0, s48 - s24));
+  const y12Start = yDepth(Math.max(0, totalDepth - s12));
+
+  // Elevation bar (1,500 ft -> max(6,500, freeze+400))
+  const frzFt = snap.freezingLevelFt != null ? Number(snap.freezingLevelFt) : null;
+  const minE = 1500;
+  const maxE = Math.max(6500, frzFt != null ? Math.ceil((frzFt + 400) / 500) * 500 : 6500);
+  const yElev = (ft) => stakeBot - ((Math.min(maxE, Math.max(minE, ft)) - minE) / (maxE - minE)) * stakeH;
+  const baseElevFt = snap.baseElevFt || 3000;
+  const summitElevFt = snap.summitElevFt || baseElevFt + 1500;
+  const yBaseE = yElev(baseElevFt);
+  const ySumE = yElev(summitElevFt);
+  const yFrzE = frzFt != null ? yElev(frzFt) : yBaseE;
+  const pillY = Math.min(82, Math.max(32, yFrzE - 14));
+
+  const frzInfo = describeFreezeVsTerrain(frzFt, baseElevFt, unitSystem);
+  const fmtTickDepth = (v) => (unitSystem === 'metric' ? `${Math.round(v * 2.54)}` : `${Math.round(v)}"`);
+  const fmtElevShort = (ft) =>
+    unitSystem === 'metric' ? `${Math.round(ft * 0.3048)}m` : `${(ft / 1000).toFixed(1)}k`;
+  const stakeScaleLbl =
+    unitSystem === 'metric'
+      ? `SNOW STAKE (0–${Math.round(maxBase * 2.54)}cm)`
+      : `SNOW STAKE (0–${Math.round(maxBase)}")`;
+  const frzHdrLbl = unitSystem === 'metric' ? '0°C FREEZE vs TERRAIN' : '32°F FREEZE vs TERRAIN';
+  const depthTopLbl = hasBase ? fmtDepth(snap.baseDepthIn, unitSystem) : `${fmtSnow(s48, unitSystem)}`;
+  const depthSubLbl = hasBase ? `+${fmtSnow(s24, unitSystem)} 24h` : `48h · +${fmtSnow(s24, unitSystem)} 24h`;
+
+  return `<svg viewBox="0 0 316 126" role="img" aria-label="${esc(snap.name)} snow stake and freezing level">
+    <text x="6" y="12" fill="var(--muted)" font-size="9" font-weight="700">${esc(stakeScaleLbl)}</text>
+    ${[0, maxBase / 2, maxBase]
+      .map((v) => {
+        const y = yDepth(v);
+        return `<line x1="25" y1="${y.toFixed(1)}" x2="108" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1" stroke-dasharray="${v === maxBase / 2 ? '3 2' : ''}"/>
+          <text x="22" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="8.6">${esc(fmtTickDepth(v))}</text>`;
+      })
+      .join('')}
+
+    <!-- Stake track -->
+    <rect x="38" y="${stakeTop}" width="36" height="${stakeH}" rx="6" fill="var(--base-track)"/>
+    ${settledIn > 0 ? `<rect x="38" y="${settledTopY.toFixed(1)}" width="36" height="${Math.max(2, stakeBot - settledTopY).toFixed(1)}" rx="4" fill="var(--base-fill)" opacity="0.65"/>` : ''}
+    ${s48 > 0 ? `<rect x="38" y="${baseTopY.toFixed(1)}" width="36" height="${Math.max(2.5, settledTopY - baseTopY).toFixed(1)}" rx="3" fill="var(--snow-48)" opacity="0.72"/>` : ''}
+    ${s24 > 0 ? `<rect x="38" y="${baseTopY.toFixed(1)}" width="36" height="${Math.max(2.5, y24Start - baseTopY).toFixed(1)}" rx="3" fill="var(--snow-24)"/>` : ''}
+    ${s12 > 0 ? `<rect x="38" y="${baseTopY.toFixed(1)}" width="36" height="${Math.max(2.5, y12Start - baseTopY).toFixed(1)}" rx="3" fill="var(--snow-12)"/>` : ''}
+
+    <text x="80" y="${Math.min(100, Math.max(32, baseTopY + 5)).toFixed(1)}" fill="var(--text)" font-size="10.8" font-weight="800">${esc(depthTopLbl)}</text>
+    <text x="80" y="${Math.min(112, Math.max(44, baseTopY + 17)).toFixed(1)}" fill="var(--accent)" font-size="8.6" font-weight="700">${esc(depthSubLbl)}</text>
+
+    <line x1="132" y1="8" x2="132" y2="118" stroke="var(--border)" stroke-width="1"/>
+
+    <text x="140" y="12" fill="var(--muted)" font-size="9" font-weight="700">${esc(frzHdrLbl)}</text>
+    <rect x="180" y="${stakeTop}" width="22" height="${stakeH}" rx="5" fill="var(--base-track)"/>
+    <rect x="180" y="${ySumE.toFixed(1)}" width="22" height="${Math.max(6, yBaseE - ySumE).toFixed(1)}" rx="4" fill="var(--accent)" opacity="0.28" stroke="var(--accent)" stroke-width="1.3"/>
+    <text x="175" y="${(ySumE + 5).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="8.3" font-weight="700">Top ${esc(fmtElevShort(summitElevFt))}</text>
+    <text x="175" y="${(yBaseE + 3).toFixed(1)}" text-anchor="end" fill="var(--text)" font-size="8.5" font-weight="700">Base ${esc(fmtElevShort(baseElevFt))}</text>
+
+    ${
+      frzFt != null
+        ? `<line x1="174" y1="${yFrzE.toFixed(1)}" x2="210" y2="${yFrzE.toFixed(1)}" stroke="${frzInfo.color}" stroke-width="2.3"/>
+           <circle cx="191" cy="${yFrzE.toFixed(1)}" r="3.8" fill="${frzInfo.color}" stroke="var(--surface)" stroke-width="1.4"/>`
+        : ''
+    }
+
+    <rect x="212" y="${pillY.toFixed(1)}" width="100" height="30" rx="6" fill="var(--surface-2)" stroke="${frzInfo.color}" stroke-width="1.15"/>
+    <text x="217" y="${(pillY + 12.5).toFixed(1)}" fill="${frzInfo.color}" font-size="8.8" font-weight="800">${esc(frzInfo.title)}</text>
+    <text x="217" y="${(pillY + 24).toFixed(1)}" fill="var(--muted)" font-size="7.8" font-weight="600">${esc(frzInfo.note)}</text>
+  </svg>`;
+}
+
+/**
+ * Upgraded Synchronized 3-Panel 7-Day Forecast Meteogram:
+ * 1) Hourly Snowfall Consensus Median + Min-Max Multi-Model Uncertainty Ribbon (+ optional 4 ghost lines)
+ * 2) Dedicated 32°F Freezing-Level Curve vs Shaded Base-Summit Elevation Band (orange danger fill above Base)
+ * 3) Ridge Wind Gusts with 35+ mph Lift-Hold Danger Band
+ * Responsive 1:1 SVG viewBox scaling prevents micro-text on 390px phones.
  */
 export function renderForecastChart(hours = [], opts = {}) {
   if (!hours.length) {
@@ -279,230 +371,666 @@ export function renderForecastChart(hours = [], opts = {}) {
   }
   const {
     visibleModels = new Set(FORECAST_MODELS.map((m) => m.id)),
+    showGhostModels = false,
     selectedIndex = null,
+    selectedDayKey = null,
     windows = [],
     baseElevFt = 3000,
+    summitElevFt = 5000,
+    spotName = 'Resort',
     unitSystem = 'imperial',
+    containerWidth = 760,
   } = opts;
 
-  const W = 740;
-  const H = 265;
-  const padL = 44;
-  const padR = 74; // right gutter for rating band labels
-  const padT = 30;
-  const padB = 34;
+  const W = Math.max(336, Math.min(1120, Math.round(containerWidth || 760)));
+  const isCompact = W < 560;
+  const padL = isCompact ? 38 : 50;
+  const padR = isCompact ? 12 : 18;
   const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
 
-  // Determine Y max for hourly snow rate (at least 1.2 in/hr)
-  let maxSnow = 1.2;
-  for (const h of hours) {
-    maxSnow = Math.max(maxSnow, Number(h.snowfallIn) || 0);
-    for (const m of FORECAST_MODELS) {
-      if (!visibleModels.has(m.id)) continue;
-      const mv = h.models?.[m.id];
-      if (mv?.snowfallIn != null) maxSnow = Math.max(maxSnow, Number(mv.snowfallIn));
-    }
-  }
-  maxSnow = Math.ceil(maxSnow * 4) / 4;
+  const p1Top = 44;
+  const p1H = isCompact ? 110 : 136;
+  const p2Top = p1Top + p1H + 26;
+  const p2H = isCompact ? 96 : 114;
+  const p3Top = p2Top + p2H + 26;
+  const p3H = isCompact ? 58 : 70;
+  const H = p3Top + p3H + 26;
 
+  const activeModels = FORECAST_MODELS.filter((m) => visibleModels.has(m.id));
   const xOf = (idx) => padL + (idx / Math.max(1, hours.length - 1)) * plotW;
-  const ySnow = (v) => padT + plotH - (Math.min(maxSnow, Math.max(0, v)) / maxSnow) * plotH;
-  const yFreeze = (ft) => {
-    const minFt = 1000;
-    const maxFt = 7000;
-    const clamped = Math.min(maxFt, Math.max(minFt, ft));
-    return padT + plotH - ((clamped - minFt) / (maxFt - minFt)) * plotH;
-  };
 
-  // Shaded horizontal snowfall intensity bands + right gutter labels
-  const bands = [
-    { from: 0, to: Math.min(0.2, maxSnow), fill: 'rgba(148,163,184,0.06)', label: 'Light' },
-    { from: 0.2, to: Math.min(0.5, maxSnow), fill: 'rgba(56,189,248,0.09)', label: 'Steady' },
-    { from: 0.5, to: maxSnow, fill: 'rgba(14,116,144,0.14)', label: 'Heavy' },
-  ].filter((b) => b.to > b.from);
-
-  // Build day ticks & gridlines (skip overlapping ticks < 62px apart)
-  const dayTicks = [];
-  let lastDay = null;
-  let lastTickX = -999;
-  hours.forEach((h, i) => {
-    if (h.dateKey !== lastDay) {
-      const tx = xOf(i);
-      if (tx - lastTickX >= 62) {
-        dayTicks.push({ idx: i, label: fmtDayTick(h.timeIso) });
-        lastTickX = tx;
-      }
-      lastDay = h.dateKey;
+  // Compute hourly median, min, max snow rate across visible models
+  const stats = hours.map((h) => {
+    const vals = activeModels
+      .map((m) => h.models?.[m.id]?.snowfallIn)
+      .filter((v) => v != null && Number.isFinite(Number(v)))
+      .map(Number)
+      .sort((a, b) => a - b);
+    if (!vals.length) {
+      const fb = Number(h.snowfallIn) || 0;
+      return { minS: fb, medS: fb, maxS: fb };
     }
+    const mid = Math.floor(vals.length / 2);
+    const medS = vals.length % 2 === 1 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2;
+    return { minS: vals[0], medS, maxS: vals[vals.length - 1] };
   });
 
-  // Model curves
-  const modelPaths = FORECAST_MODELS.filter((m) => visibleModels.has(m.id))
-    .map((m) => {
-      const segs = [];
-      let cur = [];
-      hours.forEach((h, i) => {
-        const mv = h.models?.[m.id];
-        if (mv && mv.snowfallIn != null) {
-          cur.push(`${cur.length === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${ySnow(mv.snowfallIn).toFixed(1)}`);
-        } else if (cur.length) {
-          segs.push(cur.join(' '));
-          cur = [];
-        }
-      });
-      if (cur.length) segs.push(cur.join(' '));
-      return segs
-        .map(
-          (d) =>
-            `<path d="${d}" fill="none" stroke="${m.color}" stroke-width="2" stroke-linejoin="round" opacity="0.88"/>`
-        )
-        .join('');
+  let maxRate = 1.0;
+  for (const s of stats) maxRate = Math.max(maxRate, s.maxS);
+  maxRate = Math.max(1.0, Math.ceil(maxRate * 4) / 4);
+  const ySnow = (v) => p1Top + p1H - (Math.min(maxRate, Math.max(0, v)) / maxRate) * p1H;
+
+  // Selected day column bounds
+  let selDayRect = '';
+  if (selectedDayKey) {
+    const firstIdx = hours.findIndex((h) => h.dateKey === selectedDayKey);
+    let lastIdx = -1;
+    for (let i = hours.length - 1; i >= 0; i--) {
+      if (hours[i].dateKey === selectedDayKey) {
+        lastIdx = i;
+        break;
+      }
+    }
+    if (firstIdx >= 0 && lastIdx >= firstIdx) {
+      const x1 = xOf(firstIdx);
+      const x2 = xOf(Math.min(hours.length - 1, lastIdx + 1));
+      selDayRect = `<rect x="${x1.toFixed(1)}" y="${p1Top}" width="${Math.max(8, x2 - x1).toFixed(1)}" height="${p3Top + p3H - p1Top}" fill="var(--accent)" opacity="0.09"/>`;
+    }
+  }
+
+  // Day gridlines & centered day labels
+  const dayStarts = [];
+  let prevDay = null;
+  hours.forEach((h, i) => {
+    if (h.dateKey !== prevDay) {
+      dayStarts.push({ idx: i, dateKey: h.dateKey, timeIso: h.timeIso });
+      prevDay = h.dateKey;
+    }
+  });
+  const dayGridSvg = dayStarts
+    .map((ds, dIdx) => {
+      const x1 = xOf(ds.idx);
+      const nextIdx = dIdx + 1 < dayStarts.length ? dayStarts[dIdx + 1].idx : hours.length - 1;
+      const midX = (x1 + xOf(nextIdx)) / 2;
+      const isSel = ds.dateKey === selectedDayKey;
+      const fullLbl = fmtDayTick(ds.timeIso);
+      const compactLbl = fullLbl.split(' ')[0];
+      return `<line x1="${x1.toFixed(1)}" y1="${p1Top}" x2="${x1.toFixed(1)}" y2="${p3Top + p3H}" stroke="var(--border)" stroke-width="1" opacity="0.72"/>
+        ${dIdx < 7 ? `<text x="${midX.toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="${isSel ? 'var(--accent)' : 'var(--muted)'}" font-size="${isCompact ? 9.3 : 10.3}" font-weight="${isSel ? '800' : '600'}">${esc(isCompact ? compactLbl : fullLbl)}</text>` : ''}`;
     })
     .join('');
 
-  // Dotted consensus freezing-level curve (secondary overlay)
-  const freezePath = hours
-    .map((h, i) =>
-      h.freezingLevelFt != null
-        ? `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yFreeze(h.freezingLevelFt).toFixed(1)}`
-        : ''
-    )
-    .filter(Boolean)
-    .join(' ');
+  // +48h high-res handoff annotation
+  const handoffIdx = hours.findIndex((h, idx) => idx >= 44 && !h.models?.gfs_hrrr && !h.models?.gem_hrdps_continental);
+  const x48Idx = handoffIdx > 0 ? handoffIdx : hours.length > 52 ? 48 : -1;
+  const handoffSvg =
+    x48Idx > 0
+      ? `<line x1="${xOf(x48Idx).toFixed(1)}" y1="${p1Top}" x2="${xOf(x48Idx).toFixed(1)}" y2="${p1Top + p1H}" stroke="var(--muted)" stroke-width="1.1" stroke-dasharray="3 3" opacity="0.72"/>
+         <text x="${(xOf(x48Idx) + 4).toFixed(1)}" y="${p1Top + 13}" fill="var(--muted)" font-size="${isCompact ? 8.2 : 9.2}" font-weight="700">${isCompact ? '+48h Global →' : '+48h · HRRR/HRDPS end → ECMWF/GFS'}</text>`
+      : '';
 
-  // Base elevation dashed reference line for freezing level
-  const baseLineY = yFreeze(baseElevFt);
+  // Panel 1: Uncertainty Ribbon + Consensus Median + Optional 4 Ghost Models + Rain Bars
+  const upperPts = stats.map((s, i) => `${xOf(i).toFixed(1)},${ySnow(s.maxS).toFixed(1)}`);
+  const lowerPts = [...stats].reverse().map((s, r) => `${xOf(stats.length - 1 - r).toFixed(1)},${ySnow(s.minS).toFixed(1)}`);
+  const ribbonPoly = `M${upperPts.join(' L')} L${lowerPts.join(' L')} Z`;
+  const medLine = stats.map((s, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${ySnow(s.medS).toFixed(1)}`).join(' ');
 
-  // Rain bars (if any hour has rain >= 0.04)
+  const ghostLines = showGhostModels
+    ? activeModels
+        .map((m) => {
+          const segs = [];
+          let cur = [];
+          hours.forEach((h, i) => {
+            const mv = h.models?.[m.id];
+            if (mv && mv.snowfallIn != null) {
+              cur.push(`${cur.length === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${ySnow(mv.snowfallIn).toFixed(1)}`);
+            } else if (cur.length) {
+              segs.push(cur.join(' '));
+              cur = [];
+            }
+          });
+          if (cur.length) segs.push(cur.join(' '));
+          const dashed = m.id === 'gfs_global' || m.id === 'gem_hrdps_continental';
+          return segs
+            .map(
+              (d) =>
+                `<path d="${d}" fill="none" stroke="${m.color}" stroke-width="1.35" opacity="0.78" ${dashed ? 'stroke-dasharray="3 2"' : ''}/>`
+            )
+            .join('');
+        })
+        .join('')
+    : '';
+
   const rainBars = hours
     .map((h, i) => {
-      if ((h.rainIn || 0) < 0.04) return '';
-      const bh = Math.min(plotH * 0.45, (h.rainIn / 0.35) * plotH * 0.35);
-      return `<rect x="${(xOf(i) - 2).toFixed(1)}" y="${(padT + plotH - bh).toFixed(1)}" width="4" height="${bh.toFixed(1)}" fill="#f97316" opacity="0.55"/>`;
+      if ((h.rainIn || 0) < 0.03) return '';
+      const bh = Math.min(p1H * 0.62, (h.rainIn / 0.25) * p1H * 0.52);
+      const bw = Math.max(2.5, plotW / 135);
+      return `<rect x="${(xOf(i) - bw / 2).toFixed(1)}" y="${(p1Top + p1H - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="var(--rain)" opacity="0.68" rx="1"/>`;
     })
     .join('');
 
-  // Shaded storm windows
-  const windowRects = windows
-    .map((w) => {
-      const x1 = xOf(w.startIndex);
-      const x2 = Math.max(x1 + 8, xOf(w.endIndex));
-      return `<rect x="${x1.toFixed(1)}" y="${padT}" width="${(x2 - x1).toFixed(1)}" height="${plotH}" fill="rgba(56,189,248,0.14)" stroke="rgba(2,132,199,0.35)" stroke-dasharray="3 3"/>`;
+  // Panel 2: Freezing Level vs Base-Summit Terrain Band
+  const freezeVals = hours.map((h) => h.freezingLevelFt).filter((v) => v != null && Number.isFinite(Number(v)));
+  const minE = 1000;
+  const maxE = Math.max(6500, summitElevFt + 600, freezeVals.length ? Math.ceil((Math.max(...freezeVals) + 300) / 500) * 500 : 6500);
+  const yElev = (ft) => p2Top + p2H - ((Math.min(maxE, Math.max(minE, ft)) - minE) / (maxE - minE)) * p2H;
+  const yBase = yElev(baseElevFt);
+  const ySummit = yElev(Math.max(baseElevFt + 500, summitElevFt));
+
+  const freezeSegs = [];
+  let curF = [];
+  hours.forEach((h, i) => {
+    if (h.freezingLevelFt != null) {
+      curF.push({ i, ft: Number(h.freezingLevelFt) });
+    } else if (curF.length) {
+      freezeSegs.push(curF);
+      curF = [];
+    }
+  });
+  if (curF.length) freezeSegs.push(curF);
+
+  const freezeLine = freezeSegs
+    .map((seg) => seg.map((p, idx) => `${idx === 0 ? 'M' : 'L'}${xOf(p.i).toFixed(1)},${yElev(p.ft).toFixed(1)}`).join(' '))
+    .join(' ');
+
+  // Orange danger fill strictly where freezingLevelFt > baseElevFt
+  const dangerSegs = [];
+  let curD = [];
+  hours.forEach((h, i) => {
+    if (h.freezingLevelFt != null && Number(h.freezingLevelFt) > baseElevFt) {
+      curD.push({ i, ft: Number(h.freezingLevelFt) });
+    } else if (curD.length) {
+      dangerSegs.push(curD);
+      curD = [];
+    }
+  });
+  if (curD.length) dangerSegs.push(curD);
+
+  const dangerPolys = dangerSegs
+    .map((seg) => {
+      const top = seg.map((p) => `${xOf(p.i).toFixed(1)},${yElev(p.ft).toFixed(1)}`).join(' L');
+      const xStart = xOf(seg[0].i).toFixed(1);
+      const xEnd = xOf(seg[seg.length - 1].i).toFixed(1);
+      return `<path d="M${xStart},${yBase.toFixed(1)} L${top} L${xEnd},${yBase.toFixed(1)} Z" fill="var(--rain)" opacity="0.34"/>`;
     })
     .join('');
 
-  // Clickable hit columns (stride by 2h for crisp hit targets without huge DOM)
+  const coldFill = freezeSegs
+    .map((seg) => {
+      const pts = seg.map((p) => `${xOf(p.i).toFixed(1)},${Math.max(yBase, yElev(p.ft)).toFixed(1)}`).join(' L');
+      return `<path d="M${xOf(seg[0].i).toFixed(1)},${(p2Top + p2H).toFixed(1)} L${pts} L${xOf(seg[seg.length - 1].i).toFixed(1)},${(p2Top + p2H).toFixed(1)} Z" fill="var(--accent)" opacity="0.11"/>`;
+    })
+    .join('');
+
+  // Peak warm-spike callout if freezing exceeds Base
+  let peakWarmSvg = '';
+  let peakWarmIdx = -1;
+  let peakWarmFt = baseElevFt;
+  hours.forEach((h, i) => {
+    if (h.freezingLevelFt != null && Number(h.freezingLevelFt) > peakWarmFt + 150) {
+      peakWarmFt = Number(h.freezingLevelFt);
+      peakWarmIdx = i;
+    }
+  });
+  if (peakWarmIdx >= 0) {
+    const wx = xOf(peakWarmIdx);
+    const wy = yElev(peakWarmFt);
+    const onRight = wx < padL + plotW * 0.72;
+    peakWarmSvg = `<circle cx="${wx.toFixed(1)}" cy="${wy.toFixed(1)}" r="3.8" fill="var(--rain)" stroke="var(--surface)" stroke-width="1.4"/>
+      <text x="${(wx + (onRight ? 6 : -6)).toFixed(1)}" y="${Math.max(p2Top + 11, wy - 4).toFixed(1)}" text-anchor="${onRight ? 'start' : 'end'}" fill="var(--orange)" font-size="${isCompact ? 8.3 : 9.3}" font-weight="800">${esc(fmtElev(peakWarmFt, unitSystem))} Warm</text>`;
+  }
+
+  // Panel 3: Ridge Wind Gusts + 35 mph Lift-Hold Danger Strip
+  const gustVals = hours.map((h) => Number(h.windGustMph ?? h.windMph) || 0);
+  const maxW = Math.max(50, Math.ceil((Math.max(...gustVals, 40) + 4) / 10) * 10);
+  const yWind = (w) => p3Top + p3H - (Math.min(maxW, Math.max(0, w)) / maxW) * p3H;
+  const yHold = yWind(35);
+  const windLine = gustVals.map((g, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yWind(g).toFixed(1)}`).join(' ');
+  const windArea = `M${xOf(0).toFixed(1)},${(p3Top + p3H).toFixed(1)} ${gustVals.map((g, i) => `L${xOf(i).toFixed(1)},${yWind(g).toFixed(1)}`).join(' ')} L${xOf(hours.length - 1).toFixed(1)},${(p3Top + p3H).toFixed(1)} Z`;
+
+  // Collision-pushed Storm Window chips (plus warm rain spike chip if applicable)
+  const chipNodes = windows.map((w, idx) => {
+    const cx = (xOf(w.startIndex) + xOf(w.endIndex)) / 2;
+    const lbl = isCompact ? `${w.id}·${fmtSnow(w.totalSnowIn, unitSystem)}` : `${w.id} · ${fmtSnow(w.totalSnowIn, unitSystem)}`;
+    const pw = Math.max(isCompact ? 48 : 66, lbl.length * (isCompact ? 5.6 : 6.2) + 12);
+    return {
+      kind: 'storm',
+      idx: idx + 1,
+      peak: w.peakIndex,
+      cx: Math.max(padL + pw / 2 + 2, Math.min(padL + plotW - pw / 2 - 2, cx)),
+      pw,
+      lbl,
+      fill: w.tier === 'epic' ? 'var(--pow-epic)' : 'var(--accent)',
+      ink: w.tier === 'epic' ? '#ffffff' : 'var(--accent-ink)',
+    };
+  });
+  if (peakWarmIdx >= 0 && hours.some((h) => (h.rainIn || 0) >= 0.06)) {
+    const lbl = isCompact ? `Rain ${(peakWarmFt / 1000).toFixed(1)}k` : `⚠ Rain ${fmtElev(peakWarmFt, unitSystem)}`;
+    const pw = Math.max(isCompact ? 54 : 84, lbl.length * (isCompact ? 5.4 : 6.0) + 12);
+    chipNodes.push({
+      kind: 'rain',
+      idx: 0,
+      peak: peakWarmIdx,
+      cx: Math.max(padL + pw / 2 + 2, Math.min(padL + plotW - pw / 2 - 2, xOf(peakWarmIdx))),
+      pw,
+      lbl,
+      fill: 'var(--orange)',
+      ink: '#ffffff',
+    });
+  }
+  chipNodes.sort((a, b) => a.cx - b.cx);
+  for (let pass = 0; pass < 12; pass++) {
+    for (let i = 0; i < chipNodes.length - 1; i++) {
+      const a = chipNodes[i];
+      const b = chipNodes[i + 1];
+      const overlap = a.cx + a.pw / 2 + 4 - (b.cx - b.pw / 2);
+      if (overlap > 0) {
+        a.cx -= overlap / 2;
+        b.cx += overlap / 2;
+      }
+    }
+    for (const c of chipNodes) {
+      c.cx = Math.max(padL + c.pw / 2 + 2, Math.min(padL + plotW - c.pw / 2 - 2, c.cx));
+    }
+  }
+
+  // Clickable hit columns across all 3 panels
   const step = Math.max(1, Math.floor(hours.length / 84));
   const hitRects = [];
   for (let i = 0; i < hours.length; i += step) {
     const x1 = xOf(i);
     const x2 = i + step < hours.length ? xOf(i + step) : padL + plotW;
     hitRects.push(
-      `<rect class="chart-hit" data-fc-idx="${i}" x="${x1.toFixed(1)}" y="${padT}" width="${Math.max(4, x2 - x1).toFixed(1)}" height="${plotH}" fill="transparent"/>`
+      `<rect class="chart-hit" data-fc-idx="${i}" x="${x1.toFixed(1)}" y="${p1Top}" width="${Math.max(4, x2 - x1).toFixed(1)}" height="${p3Top + p3H - p1Top}" fill="transparent"/>`
     );
   }
 
-  // Cursor & aligned marker dots when an hour is inspected
+  // Full-height interactive crosshair cursor across all 3 panels
   let cursorMarkup = '';
   if (selectedIndex != null && hours[selectedIndex]) {
     const h = hours[selectedIndex];
     const cx = xOf(selectedIndex);
-    const dots = FORECAST_MODELS.filter((m) => visibleModels.has(m.id))
-      .map((m) => {
-        const mv = h.models?.[m.id];
-        if (!mv || mv.snowfallIn == null) return '';
-        return `<circle cx="${cx.toFixed(1)}" cy="${ySnow(mv.snowfallIn).toFixed(1)}" r="4.2" fill="${m.color}" stroke="var(--surface)" stroke-width="1.5"/>`;
-      })
-      .join('');
-    const freezeDot =
-      h.freezingLevelFt != null
-        ? `<circle cx="${cx.toFixed(1)}" cy="${yFreeze(h.freezingLevelFt).toFixed(1)}" r="4" fill="var(--surface)" stroke="#ec4899" stroke-width="2"/>`
-        : '';
-    cursorMarkup = `<line x1="${cx.toFixed(1)}" y1="${padT}" x2="${cx.toFixed(1)}" y2="${padT + plotH}" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="3 2"/>${dots}${freezeDot}`;
+    const st = stats[selectedIndex];
+    const g = gustVals[selectedIndex];
+    cursorMarkup = `<line x1="${cx.toFixed(1)}" y1="${p1Top}" x2="${cx.toFixed(1)}" y2="${p3Top + p3H}" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="3 2"/>
+      <circle cx="${cx.toFixed(1)}" cy="${ySnow(st.medS).toFixed(1)}" r="4" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.5"/>
+      ${h.freezingLevelFt != null ? `<circle cx="${cx.toFixed(1)}" cy="${yElev(Number(h.freezingLevelFt)).toFixed(1)}" r="4" fill="${Number(h.freezingLevelFt) > baseElevFt ? 'var(--rain)' : 'var(--accent)'}" stroke="var(--surface)" stroke-width="1.5"/>` : ''}
+      <circle cx="${cx.toFixed(1)}" cy="${yWind(g).toFixed(1)}" r="3.8" fill="var(--purple)" stroke="var(--surface)" stroke-width="1.5"/>`;
   }
 
-  // Linkified storm window chips rendered AFTER .chart-hit so clicks are never intercepted
-  const windowChips = windows
-    .map((w, idx) => {
-      const cx = (xOf(w.startIndex) + xOf(w.endIndex)) / 2;
-      const chipX = Math.max(padL + 22, Math.min(padL + plotW - 22, cx));
-      return `<a href="#window-card-${idx + 1}" class="chart-window-chip" data-window-link="${idx + 1}" data-window-peak="${w.peakIndex}" tabindex="0">
-        <rect x="${(chipX - 22).toFixed(1)}" y="5" width="44" height="20" rx="10" fill="var(--accent)"/>
-        <text x="${chipX.toFixed(1)}" y="18.5" text-anchor="middle" fill="var(--accent-ink)" font-size="10.5" font-weight="800">${esc(w.id)}↓</text>
-      </a>`;
+  const windowChipsSvg = chipNodes
+    .map((c) => {
+      if (c.kind === 'storm') {
+        return `<a href="#window-card-${c.idx}" class="chart-window-chip" data-window-link="${c.idx}" data-window-peak="${c.peak}" tabindex="0">
+          <rect x="${(c.cx - c.pw / 2).toFixed(1)}" y="${p1Top - 21}" width="${c.pw.toFixed(1)}" height="17" rx="8.5" fill="${c.fill}"/>
+          <text x="${c.cx.toFixed(1)}" y="${p1Top - 9.5}" text-anchor="middle" fill="${c.ink}" font-size="${isCompact ? 8.1 : 9.1}" font-weight="800">${esc(c.lbl)}</text>
+        </a>`;
+      }
+      return `<g class="chart-window-chip" data-fc-idx="${c.peak}" role="button" tabindex="0">
+        <rect x="${(c.cx - c.pw / 2).toFixed(1)}" y="${p1Top - 21}" width="${c.pw.toFixed(1)}" height="17" rx="8.5" fill="${c.fill}"/>
+        <text x="${c.cx.toFixed(1)}" y="${p1Top - 9.5}" text-anchor="middle" fill="${c.ink}" font-size="${isCompact ? 8.1 : 9.1}" font-weight="800">${esc(c.lbl)}</text>
+      </g>`;
     })
     .join('');
 
-  const yTicks = [0, maxSnow / 2, maxSnow];
+  const fSm = isCompact ? 9.3 : 10.3;
+  const fTitle = isCompact ? 9.9 : 11;
+  const elevTicks = [1500, 3000, 4500, 6000].filter((ft) => ft <= maxE);
+  const fmtElevAxis = (ft) => (unitSystem === 'metric' ? `${Math.round(ft * 0.3048)}m` : `${(ft / 1000).toFixed(1)}k`);
+  const windTicks = [0, Math.round(maxW / 2), maxW];
+  const windHoldLbl = unitSystem === 'metric' ? '56+ km/h Lift Hold' : '35+ mph Lift Hold';
 
-  return `<svg class="svg-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="7-Day Multi-Model Snow & Freezing Level Chart">
-    ${bands
-      .map((b) => {
-        const yTop = ySnow(b.to);
-        const yBot = ySnow(b.from);
-        return `<rect x="${padL}" y="${yTop.toFixed(1)}" width="${plotW}" height="${(yBot - yTop).toFixed(1)}" fill="${b.fill}"/>
-        <text x="${W - padR + 6}" y="${((yTop + yBot) / 2 + 3).toFixed(1)}" fill="var(--muted)" font-size="10" font-weight="600">${b.label}</text>`;
-      })
-      .join('')}
+  return `<svg class="svg-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="7-Day Snowfall Uncertainty Ribbon, Freezing Level Elevation Band, and Wind Gust Profile">
+    ${selDayRect}
+    ${dayGridSvg}
+    ${handoffSvg}
 
-    ${windowRects}
-
-    ${yTicks
-      .map((t) => {
-        const y = ySnow(t);
+    <!-- PANEL 1: Snowfall Rate & Multi-Model Uncertainty Ribbon -->
+    <text x="${padL}" y="${p1Top - 28}" fill="var(--text)" font-size="${fTitle}" font-weight="800">1. Snowfall Rate &amp; Model Spread (${unitSystem === 'metric' ? 'cm/hr' : 'in/hr'})</text>
+    ${[0, maxRate / 2, maxRate]
+      .map((v) => {
+        const y = ySnow(v);
         return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + plotW}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1"/>
-        <text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="10">${esc(fmtSnow(t, unitSystem))}</text>`;
+          <text x="${padL - 5}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="${fSm}">${esc(fmtSnow(v, unitSystem))}</text>`;
       })
       .join('')}
-
-    ${dayTicks
-      .map(
-        (dt) => `<line x1="${xOf(dt.idx).toFixed(1)}" y1="${padT}" x2="${xOf(dt.idx).toFixed(1)}" y2="${padT + plotH}" stroke="var(--border)" stroke-width="1" opacity="0.65"/>
-        <text x="${(xOf(dt.idx) + 3).toFixed(1)}" y="${H - 12}" fill="var(--muted)" font-size="10" font-weight="600">${esc(dt.label)}</text>`
-      )
-      .join('')}
-
-    <!-- Base elevation freezing reference -->
-    <line x1="${padL}" y1="${baseLineY.toFixed(1)}" x2="${padL + plotW}" y2="${baseLineY.toFixed(1)}" stroke="#ec4899" stroke-width="1.2" stroke-dasharray="4 4" opacity="0.65"/>
-    <rect x="${padL + plotW - 118}" y="${(baseLineY - 14).toFixed(1)}" width="114" height="14" rx="4" fill="var(--surface)" opacity="0.88"/>
-    <text x="${padL + plotW - 6}" y="${(baseLineY - 4).toFixed(1)}" text-anchor="end" fill="#ec4899" font-size="9.5" font-weight="700">Base ${esc(fmtElev(baseElevFt, unitSystem))}</text>
-
     ${rainBars}
-    ${freezePath ? `<path d="${freezePath}" fill="none" stroke="#ec4899" stroke-width="1.7" stroke-dasharray="3 3" opacity="0.85"/>` : ''}
-    ${modelPaths}
+    <path d="${ribbonPoly}" fill="var(--ribbon)" stroke="var(--ribbon-stroke)" stroke-width="1"/>
+    ${ghostLines}
+    <path d="${medLine}" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linejoin="round"/>
+
+    <!-- PANEL 2: 32°F Freezing Level vs Resort Base-Summit Elevation Band -->
+    <text x="${padL}" y="${p2Top - 7}" fill="var(--text)" font-size="${fTitle}" font-weight="800">2. ${unitSystem === 'metric' ? '0°C' : '32°F'} Freezing Level vs ${esc(spotName)} Elevation</text>
+    ${elevTicks
+      .map((ft) => {
+        const y = yElev(ft);
+        return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + plotW}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1" opacity="0.7"/>
+          <text x="${padL - 5}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="${fSm}">${esc(fmtElevAxis(ft))}</text>`;
+      })
+      .join('')}
+    <rect x="${padL}" y="${ySummit.toFixed(1)}" width="${plotW}" height="${Math.max(4, yBase - ySummit).toFixed(1)}" fill="var(--terrain-band)"/>
+    <line x1="${padL}" y1="${ySummit.toFixed(1)}" x2="${padL + plotW}" y2="${ySummit.toFixed(1)}" stroke="var(--muted)" stroke-width="1" stroke-dasharray="4 3" opacity="0.65"/>
+    <line x1="${padL}" y1="${yBase.toFixed(1)}" x2="${padL + plotW}" y2="${yBase.toFixed(1)}" stroke="var(--orange)" stroke-width="1.4" stroke-dasharray="5 3" opacity="0.88"/>
+    <text x="${padL + 5}" y="${(ySummit + 11).toFixed(1)}" fill="var(--muted)" font-size="${isCompact ? 8.2 : 9.2}" font-weight="700">Summit ${esc(fmtElev(summitElevFt, unitSystem))}</text>
+    <text x="${padL + 5}" y="${(yBase - 3).toFixed(1)}" fill="var(--orange)" font-size="${isCompact ? 8.4 : 9.4}" font-weight="800">Base ${esc(fmtElev(baseElevFt, unitSystem))} (Rain/Snow Line)</text>
+    ${coldFill}
+    ${dangerPolys}
+    ${freezeLine ? `<path d="${freezeLine}" fill="none" stroke="var(--text)" stroke-width="2.1" stroke-linejoin="round" opacity="0.86"/>` : ''}
+    ${peakWarmSvg}
+
+    <!-- PANEL 3: Ridge Wind Gusts & Lift-Hold Risk -->
+    <text x="${padL}" y="${p3Top - 7}" fill="var(--text)" font-size="${fTitle}" font-weight="800">3. Ridge Wind Gusts &amp; Lift-Hold Risk (${unitSystem === 'metric' ? 'km/h' : 'mph'})</text>
+    <rect x="${padL}" y="${p3Top}" width="${plotW}" height="${Math.max(2, yHold - p3Top).toFixed(1)}" fill="var(--red)" opacity="0.14"/>
+    <line x1="${padL}" y1="${yHold.toFixed(1)}" x2="${padL + plotW}" y2="${yHold.toFixed(1)}" stroke="var(--red)" stroke-width="1.2" stroke-dasharray="4 3"/>
+    <text x="${padL + plotW - 4}" y="${(yHold - 3).toFixed(1)}" text-anchor="end" fill="var(--red)" font-size="${isCompact ? 8.1 : 9}" font-weight="800">${esc(windHoldLbl)}</text>
+    ${windTicks
+      .map((v) => {
+        const y = yWind(v);
+        const lbl = unitSystem === 'metric' ? Math.round(v * 1.60934) : v;
+        return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + plotW}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1" opacity="0.6"/>
+          <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="${fSm}">${lbl}</text>`;
+      })
+      .join('')}
+    <path d="${windArea}" fill="var(--purple)" opacity="0.18"/>
+    <path d="${windLine}" fill="none" stroke="var(--purple)" stroke-width="1.9" stroke-linejoin="round"/>
+
     ${cursorMarkup}
     ${hitRects.join('')}
-    ${windowChips}
+    ${windowChipsSvg}
   </svg>`;
 }
 
 /**
- * Synchronized Multi-Station History Charts aligned on real UTC ISO time:
- * 1) Snow Depth + Hourly Rain/Snow Precip Type Bars
- * 2) Air Temperature + 32°F Freezing Reference Line
- * 3) Wind & Gusts + 35 mph Lift Hold Caution Line
+ * Upgraded Unified 4-Panel Alpine History Meteogram aligned on real UTC ISO time:
+ * 1) Focused Station Hourly Precip Rate + Wet Rain / Refreeze Crust Hazard Shading
+ * 2) Snowpack Depth across stations with Direct End-of-Line Labels (auto-fallback to Cumulative Snow if SNOTEL depth is offline)
+ * 3) Air Temperature with Dual-Zone 32°F Shading (Warm Orange above / Arctic Blue below) + Freeze-up Pin
+ * 4) Focused Station Sustained -> Gust Wind Ribbon + 35 mph Lift-Hold Danger Zone
  */
 export function renderHistoryCharts(seriesList = [], opts = {}) {
   const {
     lookbackHours = 48,
     selectedTs = null,
+    focusStationId = null,
+    focusCycle = null,
     unitSystem = 'imperial',
     nowMs = Date.now(),
+    containerWidth = 760,
   } = opts;
+
+  if (!seriesList.length) {
+    return { unifiedSvg: '<div class="empty-note">Historical weather data unavailable.</div>' };
+  }
+
+  const W = Math.max(336, Math.min(1120, Math.round(containerWidth || 760)));
+  const isCompact = W < 560;
+  const padL = isCompact ? 38 : 48;
+  const padR = isCompact ? 48 : 118;
+  const plotW = W - padL - padR;
+
+  const p1Top = 28;
+  const p1H = isCompact ? 76 : 86;
+  const p2Top = p1Top + p1H + 24;
+  const p2H = isCompact ? 74 : 86;
+  const p3Top = p2Top + p2H + 24;
+  const p3H = isCompact ? 76 : 86;
+  const p4Top = p3Top + p3H + 24;
+  const p4H = isCompact ? 62 : 72;
+  const H = p4Top + p4H + 26;
 
   const maxTs = nowMs;
   const minTs = nowMs - lookbackHours * 3600_000;
-  const W = 740;
-  const padL = 46;
-  const padR = 24;
-  const padT = 22;
-  const padB = 28;
-  const plotW = W - padL - padR;
-
   const xOf = (ts) => padL + ((Math.max(minTs, Math.min(maxTs, ts)) - minTs) / Math.max(1, maxTs - minTs)) * plotW;
+  const slicePoints = (pts) => (pts || []).filter((p) => p && p.ts >= minTs && p.ts <= maxTs + 3600_000).sort((a, b) => a.ts - b.ts);
 
-  // Build shared X ticks (5 evenly spaced timestamps; anchor edges cleanly inside viewBox)
+  const focusSt = seriesList.find((s) => s.id === focusStationId) || seriesList[0];
+  const focusPts = slicePoints(focusSt.points);
+
+  // Compute real Pacific overnight bands (6 PM -> 6 AM) across [minTs, maxTs]
+  const nightRects = [];
+  if (lookbackHours <= 96) {
+    const ptHourOf = (ms) => {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Los_Angeles',
+        hour: '2-digit',
+        hour12: false,
+      }).formatToParts(new Date(ms));
+      const h = Number(parts.find((p) => p.type === 'hour')?.value || 0);
+      return h === 24 ? 0 : h;
+    };
+    let inNight = false;
+    let nStart = minTs;
+    const stepMs = 3600_000;
+    for (let t = minTs; t <= maxTs; t += stepMs) {
+      const hr = ptHourOf(t);
+      const isN = hr >= 18 || hr < 6;
+      if (isN && !inNight) {
+        inNight = true;
+        nStart = t;
+      } else if (!isN && inNight) {
+        inNight = false;
+        nightRects.push([nStart, t]);
+      }
+    }
+    if (inNight) nightRects.push([nStart, maxTs]);
+  }
+  const nightSvg = nightRects
+    .map(
+      ([a, b]) =>
+        `<rect x="${xOf(a).toFixed(1)}" y="${p1Top}" width="${Math.max(2, xOf(b) - xOf(a)).toFixed(1)}" height="${p4Top + p4H - p1Top}" fill="var(--night-band)"/>`
+    )
+    .join('');
+
+  // Rain & Refreeze Crust Hazard Bands across Panels 1-3
+  let rainBandSvg = '';
+  let crustBandSvg = '';
+  let hazardPillsSvg = '';
+  if (focusCycle?.rainSpan) {
+    const [r1, r2] = focusCycle.rainSpan;
+    const rx1 = xOf(r1);
+    const rx2 = Math.max(rx1 + 6, xOf(r2));
+    rainBandSvg = `<rect x="${rx1.toFixed(1)}" y="${p1Top}" width="${(rx2 - rx1).toFixed(1)}" height="${p3Top + p3H - p1Top}" fill="var(--rain-zone)"/>`;
+    const rw = isCompact ? 46 : 70;
+    const rpx = Math.max(padL + 2, Math.min(padL + plotW - rw - 2, rx1 + 2));
+    hazardPillsSvg += `<rect x="${rpx.toFixed(1)}" y="${p1Top + 3}" width="${rw}" height="15" rx="4" fill="#f97316"/>
+      <text x="${(rpx + rw / 2).toFixed(1)}" y="${p1Top + 13.5}" text-anchor="middle" fill="#ffffff" font-size="${isCompact ? 7.8 : 8.8}" font-weight="800">${isCompact ? 'RAIN' : 'WET RAIN'}</text>`;
+
+    if (focusCycle.crustSpan) {
+      const [c1, c2] = focusCycle.crustSpan;
+      const cx1 = xOf(c1);
+      const cx2 = Math.max(cx1 + 8, xOf(c2));
+      crustBandSvg = `<rect x="${cx1.toFixed(1)}" y="${p1Top}" width="${(cx2 - cx1).toFixed(1)}" height="${p3Top + p3H - p1Top}" fill="url(#crustHatch)"/>`;
+      const cLbl = focusCycle.buried
+        ? isCompact
+          ? 'BURIED'
+          : 'REFREEZE → BURIED'
+        : isCompact
+          ? '⚠ CRUST'
+          : '⚠ EXPOSED CRUST';
+      const cw = isCompact ? 56 : 114;
+      const cpx = Math.max(rpx + rw + 4, Math.min(padL + plotW - cw - 2, cx1 + 3));
+      if (cpx + cw <= padL + plotW + 2) {
+        hazardPillsSvg += `<rect x="${cpx.toFixed(1)}" y="${p1Top + 3}" width="${cw}" height="15" rx="4" fill="var(--red)"/>
+          <text x="${(cpx + cw / 2).toFixed(1)}" y="${p1Top + 13.5}" text-anchor="middle" fill="#ffffff" font-size="${isCompact ? 7.8 : 8.8}" font-weight="800">${esc(cLbl)}</text>`;
+      }
+    }
+  }
+
+  // --- PANEL 1: Focused Station Hourly Precip Rate ---
+  const maxSnowR = Math.max(
+    0.7,
+    Math.ceil(Math.max(...focusPts.map((p) => Math.max(Number(p.snowfallIn) || 0, (Number(p.rainIn) || 0) * 8)), 0.6) * 4) / 4
+  );
+  const yP = (v) => p1Top + p1H - (Math.min(maxSnowR, Math.max(0, v)) / maxSnowR) * p1H;
+  const barW = Math.max(2.6, Math.min(10, (plotW / Math.max(24, lookbackHours)) * 0.68));
+  const precipBars = focusPts
+    .map((p) => {
+      const kind = classifyPrecipHour({
+        snowfallIn: p.snowfallIn,
+        rainIn: p.rainIn,
+        precipIn: p.precipIn ?? p.precipDeltaIn,
+        tempF: p.tempF,
+      });
+      if (kind === 'dry') return '';
+      const val = kind === 'rain' ? Math.min(maxSnowR, (Number(p.rainIn) || 0.05) * 8.5) : Math.max(0.05, Number(p.snowfallIn) || 0.12);
+      const y = yP(val);
+      const col = kind === 'rain' ? '#f97316' : kind === 'mix' ? '#a855f7' : '#38bdf8';
+      return `<rect x="${(xOf(p.ts) - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(3, p1Top + p1H - y).toFixed(1)}" fill="${col}" opacity="0.86" rx="1.5"/>`;
+    })
+    .join('');
+
+  // --- PANEL 2: Snowpack Depth across stations (OR Cumulative Storm Snowfall if SNOTEL depth is offline!) ---
+  const depthSeries = seriesList.map((st) => {
+    const pts = slicePoints(st.points);
+    const validDepthPts = pts.filter((p) => p.snowDepthIn != null && Number.isFinite(Number(p.snowDepthIn)));
+    let runningSnow = 0;
+    const cumSnowPts = pts.map((p) => {
+      runningSnow = Math.round((runningSnow + (Number(p.snowfallIn) || 0)) * 10) / 10;
+      return { ts: p.ts, val: runningSnow };
+    });
+    return { st, pts, validDepthPts, cumSnowPts };
+  });
+  const hasAnyDepth = depthSeries.some((d) => d.validDepthPts.length >= 2);
+
+  let minD = 0;
+  let maxD = 12;
+  if (hasAnyDepth) {
+    const allD = depthSeries.flatMap((d) => d.validDepthPts.map((p) => Number(p.snowDepthIn)));
+    minD = Math.max(0, Math.floor((Math.min(...allD) - 3) / 5) * 5);
+    maxD = Math.max(minD + 10, Math.ceil((Math.max(...allD) + 3) / 5) * 5);
+  } else {
+    const allCum = depthSeries.flatMap((d) => d.cumSnowPts.map((p) => p.val));
+    maxD = Math.max(6, Math.ceil((Math.max(...allCum, 4) + 1) / 2) * 2);
+  }
+  const yD = (v) => p2Top + p2H - ((Math.min(maxD, Math.max(minD, v)) - minD) / Math.max(1, maxD - minD)) * p2H;
+
+  // Build Panel 2 paths + collision-pushed direct end-of-line labels
+  const endLabels = [];
+  const depthPathsSvg = depthSeries
+    .map(({ st, validDepthPts, cumSnowPts }) => {
+      const isFocus = st.id === focusSt.id;
+      const plotPts = hasAnyDepth
+        ? validDepthPts.map((p) => ({ ts: p.ts, val: Number(p.snowDepthIn) }))
+        : cumSnowPts;
+      if (plotPts.length < 2) return '';
+      const dPath = plotPts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.ts).toFixed(1)},${yD(p.val).toFixed(1)}`).join(' ');
+      const last = plotPts[plotPts.length - 1];
+      const first = plotPts[0];
+      const delta = Math.round((last.val - first.val) * 10) / 10;
+      const shortName = st.spotId === 'stevens' ? 'Stevens' : st.spotId === 'snoqualmie' ? 'Snoq' : 'XC';
+      const valStr = hasAnyDepth ? fmtDepth(last.val, unitSystem) : `+${fmtSnow(last.val, unitSystem)}`;
+      const deltaStr = hasAnyDepth ? ` (${delta >= 0 ? '+' : ''}${fmtSnow(delta, unitSystem)})` : '';
+      endLabels.push({
+        st,
+        isFocus,
+        x: xOf(last.ts),
+        y: yD(last.val),
+        labelY: yD(last.val),
+        text: isCompact ? valStr : `${shortName} ${valStr}${deltaStr}`,
+      });
+      const area = isFocus
+        ? `<path d="${dPath} L${xOf(last.ts).toFixed(1)},${(p2Top + p2H).toFixed(1)} L${xOf(first.ts).toFixed(1)},${(p2Top + p2H).toFixed(1)} Z" fill="${st.color}" opacity="0.14"/>`
+        : '';
+      return `${area}
+        <path d="${dPath}" fill="none" stroke="${st.color}" stroke-width="${isFocus ? 2.5 : 1.4}" opacity="${isFocus ? 1 : 0.48}" stroke-linejoin="round"/>
+        <circle cx="${xOf(last.ts).toFixed(1)}" cy="${yD(last.val).toFixed(1)}" r="${isFocus ? 3.5 : 2.3}" fill="${st.color}"/>`;
+    })
+    .join('');
+
+  // Push direct end-of-line labels apart vertically so they never collide
+  endLabels.sort((a, b) => a.labelY - b.labelY);
+  for (let pass = 0; pass < 8; pass++) {
+    for (let i = 0; i < endLabels.length - 1; i++) {
+      const gap = endLabels[i + 1].labelY - endLabels[i].labelY;
+      if (gap < 11.5) {
+        const push = (11.5 - gap) / 2;
+        endLabels[i].labelY -= push;
+        endLabels[i + 1].labelY += push;
+      }
+    }
+    for (const l of endLabels) {
+      l.labelY = Math.max(p2Top + 8, Math.min(p2Top + p2H - 3, l.labelY));
+    }
+  }
+  const endLabelsSvg = endLabels
+    .map(
+      (l) =>
+        `<text x="${(padL + plotW + 5).toFixed(1)}" y="${(l.labelY + 3).toFixed(1)}" fill="${l.st.color}" font-size="${isCompact ? 8.8 : 9.5}" font-weight="${l.isFocus ? '800' : '600'}" opacity="${l.isFocus ? 1 : 0.8}">${esc(l.text)}</text>`
+    )
+    .join('');
+
+  // --- PANEL 3: Air Temperature Pivoted on 32°F (Warm Orange above / Arctic Blue below) ---
+  const allTemps = seriesList.flatMap((s) => slicePoints(s.points).map((p) => p.tempF).filter((v) => v != null));
+  const minT = allTemps.length ? Math.min(22, Math.floor((Math.min(...allTemps) - 3) / 4) * 4) : 16;
+  const maxT = allTemps.length ? Math.max(38, Math.ceil((Math.max(...allTemps) + 3) / 4) * 4) : 42;
+  const yT = (v) => p3Top + p3H - ((Math.min(maxT, Math.max(minT, v)) - minT) / Math.max(1, maxT - minT)) * p3H;
+  const y32 = yT(32);
+
+  const focusTempPts = focusPts.filter((p) => p.tempF != null);
+  const tempLine = focusTempPts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.ts).toFixed(1)},${yT(p.tempF).toFixed(1)}`).join(' ');
+  const tempAreaClosed =
+    focusTempPts.length >= 2
+      ? `M${xOf(focusTempPts[0].ts).toFixed(1)},${y32.toFixed(1)} ${focusTempPts.map((p) => `L${xOf(p.ts).toFixed(1)},${yT(p.tempF).toFixed(1)}`).join(' ')} L${xOf(focusTempPts[focusTempPts.length - 1].ts).toFixed(1)},${y32.toFixed(1)} Z`
+      : '';
+
+  const peerTempsSvg = seriesList
+    .filter((s) => s.id !== focusSt.id)
+    .map((st) => {
+      const pts = slicePoints(st.points).filter((p) => p.tempF != null);
+      if (pts.length < 2) return '';
+      const dPath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.ts).toFixed(1)},${yT(p.tempF).toFixed(1)}`).join(' ');
+      return `<path d="${dPath}" fill="none" stroke="${st.color}" stroke-width="1.15" opacity="0.38"/>`;
+    })
+    .join('');
+
+  const freezePinSvg =
+    focusCycle?.freezeUpTs != null
+      ? `<circle cx="${xOf(focusCycle.freezeUpTs).toFixed(1)}" cy="${y32.toFixed(1)}" r="4.2" fill="var(--red)" stroke="var(--surface)" stroke-width="1.5"/>
+         <text x="${Math.min(padL + plotW - 44, xOf(focusCycle.freezeUpTs) + 6).toFixed(1)}" y="${(y32 - 5).toFixed(1)}" fill="var(--red)" font-size="${isCompact ? 8.2 : 9.1}" font-weight="800">Freeze-up</text>`
+      : '';
+  const lastTempPt = focusTempPts[focusTempPts.length - 1];
+  const lastTempLbl = lastTempPt
+    ? `<text x="${(padL + plotW + 5).toFixed(1)}" y="${(yT(lastTempPt.tempF) + 3.2).toFixed(1)}" fill="${focusSt.color}" font-size="${isCompact ? 8.8 : 9.6}" font-weight="800">${esc(fmtTemp(lastTempPt.tempF, unitSystem))}</text>`
+    : '';
+
+  // --- PANEL 4: Focused Station Sustained -> Gust Wind Band + 35 mph Lift-Hold Zone ---
+  const focusWindPts = focusPts.filter((p) => p.windMph != null || p.windGustMph != null);
+  const maxW = Math.max(
+    45,
+    focusWindPts.length ? Math.ceil((Math.max(...focusWindPts.map((p) => Number(p.windGustMph ?? p.windMph) || 0)) + 4) / 10) * 10 : 45
+  );
+  const yW = (v) => p4Top + p4H - (Math.min(maxW, Math.max(0, v)) / maxW) * p4H;
+  const yHold = yW(35);
+
+  let windSvgBody = '';
+  if (focusWindPts.length >= 2) {
+    const gustTop = focusWindPts.map((p) => `${xOf(p.ts).toFixed(1)},${yW(Number(p.windGustMph ?? p.windMph) || 0).toFixed(1)}`);
+    const sustBot = [...focusWindPts].reverse().map((p) => `${xOf(p.ts).toFixed(1)},${yW(Number(p.windMph ?? p.windGustMph) || 0).toFixed(1)}`);
+    const windRibbon = `M${gustTop.join(' L')} L${sustBot.join(' L')} Z`;
+    const sustLine = focusWindPts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.ts).toFixed(1)},${yW(Number(p.windMph ?? p.windGustMph) || 0).toFixed(1)}`).join(' ');
+    const gustLine = focusWindPts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.ts).toFixed(1)},${yW(Number(p.windGustMph ?? p.windMph) || 0).toFixed(1)}`).join(' ');
+    const peakPt = focusWindPts.reduce(
+      (best, p) => ((Number(p.windGustMph ?? p.windMph) || 0) > (Number(best.windGustMph ?? best.windMph) || 0) ? p : best),
+      focusWindPts[0]
+    );
+    const peakVal = Math.round(Number(peakPt.windGustMph ?? peakPt.windMph) || 0);
+    const px = xOf(peakPt.ts);
+    const py = yW(peakVal);
+    const pillW = isCompact ? 64 : 74;
+    const placeLeft = px > padL + pillW + 12;
+    const rectX = placeLeft ? px - pillW - 6 : px + 6;
+    const textX = rectX + pillW / 2;
+    windSvgBody = `
+      <path d="${windRibbon}" fill="${focusSt.color}" opacity="0.24"/>
+      <path d="${sustLine}" fill="none" stroke="${focusSt.color}" stroke-width="2" stroke-linejoin="round"/>
+      <path d="${gustLine}" fill="none" stroke="${focusSt.color}" stroke-width="1.3" stroke-dasharray="3 2" opacity="0.85"/>
+      <circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="3.6" fill="${peakVal >= 35 ? 'var(--red)' : focusSt.color}" stroke="var(--surface)" stroke-width="1.3"/>
+      <rect x="${rectX.toFixed(1)}" y="${Math.max(p4Top + 2, py - 9).toFixed(1)}" width="${pillW}" height="15" rx="4" fill="var(--surface)" opacity="0.92"/>
+      <text x="${textX.toFixed(1)}" y="${Math.max(p4Top + 12, py + 2).toFixed(1)}" text-anchor="middle" fill="${peakVal >= 35 ? 'var(--red)' : 'var(--text)'}" font-size="${isCompact ? 8.1 : 9}" font-weight="800">Peak ${esc(fmtWind(peakVal, unitSystem))}</text>`;
+  }
+
+  // Shared 5 X-axis ticks
   const xTicks = [];
   for (let i = 0; i <= 4; i++) {
     const ts = minTs + ((maxTs - minTs) * i) / 4;
@@ -515,143 +1043,116 @@ export function renderHistoryCharts(seriesList = [], opts = {}) {
     });
   }
 
-  const slicePoints = (pts) => (pts || []).filter((p) => p.ts >= minTs && p.ts <= maxTs);
+  // Full-height synchronized crosshair cursor
+  let cursorSvg = '';
+  if (selectedTs != null) {
+    const cx = xOf(selectedTs);
+    cursorSvg = `<line x1="${cx.toFixed(1)}" y1="${p1Top}" x2="${cx.toFixed(1)}" y2="${p4Top + p4H}" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="3 2"/>`;
+  }
 
-  const buildHitStrip = (H, plotH) => {
-    const slices = 48;
-    const out = [];
-    for (let i = 0; i < slices; i++) {
-      const ts = minTs + ((maxTs - minTs) * (i + 0.5)) / slices;
-      const x1 = padL + (plotW * i) / slices;
-      out.push(
-        `<rect class="chart-hit" data-hist-ts="${Math.round(ts)}" x="${x1.toFixed(1)}" y="${padT}" width="${(plotW / slices + 0.5).toFixed(1)}" height="${plotH}" fill="transparent"/>`
-      );
-    }
-    return out.join('');
-  };
+  // Full-height interactive hit strip across all 4 panels
+  const slices = 48;
+  const hitStrip = [];
+  for (let i = 0; i < slices; i++) {
+    const ts = minTs + ((maxTs - minTs) * (i + 0.5)) / slices;
+    const x1 = padL + (plotW * i) / slices;
+    hitStrip.push(
+      `<rect class="chart-hit" data-hist-ts="${Math.round(ts)}" x="${x1.toFixed(1)}" y="${p1Top}" width="${(plotW / slices + 0.6).toFixed(1)}" height="${p4Top + p4H - p1Top}" fill="transparent"/>`
+    );
+  }
 
-  // --- CHART 1: Snow Depth & Hourly Rain/Snow Precip Type ---
-  const H1 = 210;
-  const pH1 = H1 - padT - padB;
-  const allDepths = seriesList.flatMap((s) => slicePoints(s.points).map((p) => p.snowDepthIn).filter((v) => v != null));
-  const minD = allDepths.length ? Math.max(0, Math.floor((Math.min(...allDepths) - 4) / 5) * 5) : 0;
-  const maxD = allDepths.length ? Math.ceil((Math.max(...allDepths) + 4) / 5) * 5 : 60;
-  const yD = (v) => padT + pH1 - ((v - minD) / Math.max(1, maxD - minD)) * pH1;
+  const fSm = isCompact ? 9.1 : 10;
+  const fTitle = isCompact ? 9.7 : 10.8;
+  const p2Title = hasAnyDepth
+    ? `2. Snowpack Depth (${unitSystem === 'metric' ? 'cm' : 'in'}) · Direct Station Labels`
+    : `2. Cumulative Storm Snowfall (${unitSystem === 'metric' ? 'cm' : 'in'}) · SNOTEL Depth Offline`;
+  const focusShort = focusSt.spotId === 'stevens' ? 'Stevens' : focusSt.spotId === 'snoqualmie' ? 'Snoqualmie' : 'XC';
 
-  // Precip bars from primary enabled weather series
-  const primaryWx = seriesList[0];
-  const precipBars = primaryWx
-    ? slicePoints(primaryWx.points)
-        .map((p) => {
-          const kind = classifyPrecipHour({
-            snowfallIn: p.snowfallIn,
-            rainIn: p.rainIn,
-            precipIn: p.precipIn ?? p.precipDeltaIn,
-            tempF: p.tempF,
-          });
-          if (kind === 'dry') return '';
-          const mag = kind === 'rain' ? Math.min(1, (p.rainIn || 0.1) / 0.25) : Math.min(1, ((p.snowfallIn || 0.2) / 1.2));
-          const bh = Math.max(4, mag * pH1 * 0.42);
-          const color = kind === 'rain' ? '#f97316' : kind === 'mix' ? '#a855f7' : '#38bdf8';
-          return `<rect x="${(xOf(p.ts) - 2.2).toFixed(1)}" y="${(padT + pH1 - bh).toFixed(1)}" width="4.4" height="${bh.toFixed(1)}" fill="${color}" opacity="0.55"/>`;
-        })
-        .join('')
-    : '';
+  const unifiedSvg = `<svg class="svg-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Synchronized 4-Panel Alpine History Meteogram">
+    <defs>
+      <pattern id="crustHatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="8" height="8" fill="var(--crust-zone)"/>
+        <line x1="0" y1="0" x2="0" y2="8" stroke="var(--red)" stroke-width="1.3" opacity="0.25"/>
+      </pattern>
+      <clipPath id="histAbove32">
+        <rect x="${padL}" y="${p3Top}" width="${plotW}" height="${Math.max(0, y32 - p3Top).toFixed(1)}"/>
+      </clipPath>
+      <clipPath id="histBelow32">
+        <rect x="${padL}" y="${y32.toFixed(1)}" width="${plotW}" height="${Math.max(0, p3Top + p3H - y32).toFixed(1)}"/>
+      </clipPath>
+    </defs>
 
-  const depthPaths = seriesList
-    .map((s) => {
-      const pts = slicePoints(s.points).filter((p) => p.snowDepthIn != null);
-      if (pts.length < 2) return '';
-      const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.ts).toFixed(1)},${yD(p.snowDepthIn).toFixed(1)}`).join(' ');
-      return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linejoin="round"/>`;
-    })
-    .join('');
+    ${nightSvg}
+    ${rainBandSvg}
+    ${crustBandSvg}
 
-  const cursor1 =
-    selectedTs != null
-      ? `<line x1="${xOf(selectedTs).toFixed(1)}" y1="${padT}" x2="${xOf(selectedTs).toFixed(1)}" y2="${padT + pH1}" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="3 2"/>`
-      : '';
-
-  const precipSvg = `<svg class="svg-chart" viewBox="0 0 ${W} ${H1}" role="img" aria-label="Historical Snow Depth and Rain/Snow Precip Type">
-    ${[minD, Math.round((minD + maxD) / 2), maxD]
-      .map((t) => `<line x1="${padL}" y1="${yD(t).toFixed(1)}" x2="${padL + plotW}" y2="${yD(t).toFixed(1)}" stroke="var(--border)" stroke-width="1"/>
-        <text x="${padL - 6}" y="${(yD(t) + 3.5).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="10">${esc(fmtDepth(t, unitSystem))}</text>`)
+    ${xTicks
+      .map(
+        (t) => `<line x1="${t.x.toFixed(1)}" y1="${p1Top}" x2="${t.x.toFixed(1)}" y2="${p4Top + p4H}" stroke="var(--border)" stroke-width="1" opacity="0.72"/>
+          <text x="${t.x.toFixed(1)}" y="${H - 6}" text-anchor="${t.anchor}" fill="var(--muted)" font-size="${fSm}" font-weight="600">${esc(t.label)}</text>`
+      )
       .join('')}
-    ${xTicks.map((t) => `<text x="${t.x.toFixed(1)}" y="${H1 - 8}" text-anchor="${t.anchor}" fill="var(--muted)" font-size="10">${esc(t.label)}</text>`).join('')}
+
+    <!-- PANEL 1: Hourly Precip -->
+    <text x="${padL}" y="${p1Top - 6}" fill="var(--text)" font-size="${fTitle}" font-weight="800">1. Hourly Precip (${esc(focusSt.shortName)}) · Dedicated Rate Scale</text>
+    ${[0, maxSnowR / 2, maxSnowR]
+      .map((v) => {
+        const y = yP(v);
+        return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + plotW}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1" opacity="0.65"/>
+          <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="${fSm}">${esc(fmtSnow(v, unitSystem))}</text>`;
+      })
+      .join('')}
     ${precipBars}
-    ${depthPaths}
-    ${cursor1}
-    ${buildHitStrip(H1, pH1)}
-  </svg>`;
+    ${hazardPillsSvg}
 
-  // --- CHART 2: Temperature + 32°F Freezing Reference Line ---
-  const H2 = 195;
-  const pH2 = H2 - padT - padB;
-  const allTemps = seriesList.flatMap((s) => slicePoints(s.points).map((p) => p.tempF).filter((v) => v != null));
-  const minT = allTemps.length ? Math.min(18, Math.floor((Math.min(...allTemps) - 3) / 5) * 5) : 15;
-  const maxT = allTemps.length ? Math.max(40, Math.ceil((Math.max(...allTemps) + 3) / 5) * 5) : 45;
-  const yT = (v) => padT + pH2 - ((v - minT) / Math.max(1, maxT - minT)) * pH2;
-  const freezeY = yT(32);
+    <!-- PANEL 2: Snowpack Depth / Cumulative Snowfall -->
+    <text x="${padL}" y="${p2Top - 6}" fill="var(--text)" font-size="${fTitle}" font-weight="800">${esc(p2Title)}</text>
+    ${[minD, Math.round((minD + maxD) / 2), maxD]
+      .map((v) => {
+        const y = yD(v);
+        return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + plotW}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1" opacity="0.65"/>
+          <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="${fSm}">${esc(hasAnyDepth ? fmtDepth(v, unitSystem) : fmtSnow(v, unitSystem))}</text>`;
+      })
+      .join('')}
+    ${depthPathsSvg}
+    ${endLabelsSvg}
 
-  const tempPaths = seriesList
-    .map((s) => {
-      const pts = slicePoints(s.points).filter((p) => p.tempF != null);
-      if (pts.length < 2) return '';
-      const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.ts).toFixed(1)},${yT(p.tempF).toFixed(1)}`).join(' ');
-      return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linejoin="round"/>`;
-    })
-    .join('');
-
-  const tempSvg = `<svg class="svg-chart" viewBox="0 0 ${W} ${H2}" role="img" aria-label="Historical Air Temperature with Freezing Line">
+    <!-- PANEL 3: Air Temperature Dual-Zone 32°F Pivot -->
+    <text x="${padL}" y="${p3Top - 6}" fill="var(--text)" font-size="${fTitle}" font-weight="800">3. Air Temp · Orange Above ${unitSystem === 'metric' ? '0°C' : '32°F'} / Blue Below Freezing</text>
     ${[minT, 32, maxT]
-      .map((t) => `<line x1="${padL}" y1="${yT(t).toFixed(1)}" x2="${padL + plotW}" y2="${yT(t).toFixed(1)}" stroke="${t === 32 ? '#0284c7' : 'var(--border)'}" stroke-width="${t === 32 ? 1.5 : 1}" ${t === 32 ? 'stroke-dasharray="5 4"' : ''}/>
-        <text x="${padL - 6}" y="${(yT(t) + 3.5).toFixed(1)}" text-anchor="end" fill="${t === 32 ? '#0284c7' : 'var(--muted)'}" font-size="10" font-weight="${t === 32 ? 700 : 400}">${esc(fmtTemp(t, unitSystem))}</text>`)
+      .map((v) => {
+        const y = yT(v);
+        const isFrz = v === 32;
+        return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + plotW}" y2="${y.toFixed(1)}" stroke="${isFrz ? 'var(--accent)' : 'var(--border)'}" stroke-width="${isFrz ? 1.5 : 1}" ${isFrz ? 'stroke-dasharray="5 3"' : ''} opacity="${isFrz ? 0.92 : 0.65}"/>
+          <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="${isFrz ? 'var(--accent)' : 'var(--muted)'}" font-size="${fSm}" font-weight="${isFrz ? '800' : '500'}">${esc(fmtTemp(v, unitSystem))}</text>`;
+      })
       .join('')}
-    ${xTicks.map((t) => `<text x="${t.x.toFixed(1)}" y="${H2 - 8}" text-anchor="${t.anchor}" fill="var(--muted)" font-size="10">${esc(t.label)}</text>`).join('')}
-    <rect x="${padL + plotW - 102}" y="${(freezeY - 15).toFixed(1)}" width="98" height="15" rx="4" fill="var(--surface)" opacity="0.88"/>
-    <text x="${padL + plotW - 6}" y="${(freezeY - 4).toFixed(1)}" text-anchor="end" fill="#0284c7" font-size="10" font-weight="700">Freezing ${esc(fmtTemp(32, unitSystem))}</text>
-    ${tempPaths}
-    ${selectedTs != null ? `<line x1="${xOf(selectedTs).toFixed(1)}" y1="${padT}" x2="${xOf(selectedTs).toFixed(1)}" y2="${padT + pH2}" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="3 2"/>` : ''}
-    ${buildHitStrip(H2, pH2)}
-  </svg>`;
+    ${tempAreaClosed ? `<path d="${tempAreaClosed}" fill="var(--warm-zone)" clip-path="url(#histAbove32)"/><path d="${tempAreaClosed}" fill="var(--cold-zone)" clip-path="url(#histBelow32)"/>` : ''}
+    ${peerTempsSvg}
+    ${tempLine ? `<path d="${tempLine}" fill="none" stroke="${focusSt.color}" stroke-width="2.3" stroke-linejoin="round"/>` : ''}
+    ${freezePinSvg}
+    ${lastTempLbl}
 
-  // --- CHART 3: Wind & Gusts ---
-  const H3 = 185;
-  const pH3 = H3 - padT - padB;
-  const allWinds = seriesList.flatMap((s) =>
-    slicePoints(s.points).flatMap((p) => [p.windMph, p.windGustMph]).filter((v) => v != null)
-  );
-  const maxW = Math.max(40, allWinds.length ? Math.ceil(Math.max(...allWinds) / 10) * 10 : 45);
-  const yW = (v) => padT + pH3 - (Math.max(0, v) / maxW) * pH3;
-  const holdY = yW(35);
-
-  const windPaths = seriesList
-    .map((s) => {
-      const pts = slicePoints(s.points).filter((p) => p.windMph != null);
-      if (pts.length < 2) return '';
-      const avgD = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.ts).toFixed(1)},${yW(p.windMph).toFixed(1)}`).join(' ');
-      const gustPts = pts.filter((p) => p.windGustMph != null);
-      const gustD = gustPts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.ts).toFixed(1)},${yW(p.windGustMph).toFixed(1)}`).join(' ');
-      return `<path d="${avgD}" fill="none" stroke="${s.color}" stroke-width="2"/>` +
-        (gustD ? `<path d="${gustD}" fill="none" stroke="${s.color}" stroke-width="1.4" stroke-dasharray="3 3" opacity="0.72"/>` : '');
-    })
-    .join('');
-
-  const windSvg = `<svg class="svg-chart" viewBox="0 0 ${W} ${H3}" role="img" aria-label="Historical Wind Speed and Gusts">
+    <!-- PANEL 4: Wind Speed -> Gust Band -->
+    <text x="${padL}" y="${p4Top - 6}" fill="var(--text)" font-size="${fTitle}" font-weight="800">4. Sustained → Gust Band (${esc(focusShort)}) · ${unitSystem === 'metric' ? '56+ km/h' : '35+ mph'} Lift Hold</text>
+    <rect x="${padL}" y="${p4Top}" width="${plotW}" height="${Math.max(2, yHold - p4Top).toFixed(1)}" fill="var(--red)" opacity="0.14"/>
+    <line x1="${padL}" y1="${yHold.toFixed(1)}" x2="${padL + plotW}" y2="${yHold.toFixed(1)}" stroke="var(--red)" stroke-width="1.2" stroke-dasharray="4 3"/>
+    <text x="${padL + plotW - 4}" y="${(yHold - 3).toFixed(1)}" text-anchor="end" fill="var(--red)" font-size="${isCompact ? 8.1 : 9}" font-weight="800">${unitSystem === 'metric' ? '56 km/h Hold' : '35 mph Hold'}</text>
     ${[0, Math.round(maxW / 2), maxW]
-      .map((t) => `<line x1="${padL}" y1="${yW(t).toFixed(1)}" x2="${padL + plotW}" y2="${yW(t).toFixed(1)}" stroke="var(--border)" stroke-width="1"/>
-        <text x="${padL - 6}" y="${(yW(t) + 3.5).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="10">${esc(fmtWind(t, unitSystem))}</text>`)
+      .map((v) => {
+        const y = yW(v);
+        const lbl = unitSystem === 'metric' ? Math.round(v * 1.60934) : v;
+        return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + plotW}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1" opacity="0.6"/>
+          <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="${fSm}">${lbl}</text>`;
+      })
       .join('')}
-    ${xTicks.map((t) => `<text x="${t.x.toFixed(1)}" y="${H3 - 8}" text-anchor="${t.anchor}" fill="var(--muted)" font-size="10">${esc(t.label)}</text>`).join('')}
-    <line x1="${padL}" y1="${holdY.toFixed(1)}" x2="${padL + plotW}" y2="${holdY.toFixed(1)}" stroke="#f97316" stroke-width="1.3" stroke-dasharray="4 4" opacity="0.8"/>
-    <rect x="${padL + plotW - 118}" y="${(holdY - 15).toFixed(1)}" width="114" height="15" rx="4" fill="var(--surface)" opacity="0.88"/>
-    <text x="${padL + plotW - 6}" y="${(holdY - 4).toFixed(1)}" text-anchor="end" fill="#f97316" font-size="9.5" font-weight="700">Wind Hold ${esc(fmtWind(35, unitSystem))}</text>
-    ${windPaths}
-    ${selectedTs != null ? `<line x1="${xOf(selectedTs).toFixed(1)}" y1="${padT}" x2="${xOf(selectedTs).toFixed(1)}" y2="${padT + pH3}" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="3 2"/>` : ''}
-    ${buildHitStrip(H3, pH3)}
+    ${windSvgBody}
+
+    ${cursorSvg}
+    ${hitStrip.join('')}
   </svg>`;
 
-  return { precipSvg, tempSvg, windSvg };
+  return { unifiedSvg };
 }
 
 /**

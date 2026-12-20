@@ -18,6 +18,24 @@
   --red-bg: rgba(220, 38, 38, 0.15);
   --purple: #6d28d9;
   --purple-bg: rgba(124, 58, 237, 0.14);
+  --surface-3: #e7eff6;
+  --base-fill: #64748b;
+  --base-track: #dce6f0;
+  --snow-48: #1d4ed8;
+  --snow-24: #0284c7;
+  --snow-12: #06b6d4;
+  --pow-deep: #0284c7;
+  --pow-epic: #2563eb;
+  --pow-light: #38bdf8;
+  --rain: #f97316;
+  --ribbon: rgba(2, 132, 199, 0.22);
+  --ribbon-stroke: rgba(2, 132, 199, 0.42);
+  --terrain-band: rgba(100, 116, 139, 0.16);
+  --night-band: rgba(15, 23, 42, 0.045);
+  --rain-zone: rgba(249, 115, 22, 0.16);
+  --crust-zone: rgba(220, 38, 38, 0.12);
+  --cold-zone: rgba(2, 132, 199, 0.14);
+  --warm-zone: rgba(249, 115, 22, 0.22);
   --shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
   --radius: 14px;
 }
@@ -42,6 +60,24 @@
   --red-bg: rgba(239, 68, 68, 0.24);
   --purple: #c4b5fd;
   --purple-bg: rgba(139, 92, 246, 0.22);
+  --surface-3: #183148;
+  --base-fill: #64748b;
+  --base-track: #1b3247;
+  --snow-48: #3b82f6;
+  --snow-24: #38bdf8;
+  --snow-12: #22d3ee;
+  --pow-deep: #38bdf8;
+  --pow-epic: #60a5fa;
+  --pow-light: #22d3ee;
+  --rain: #fb923c;
+  --ribbon: rgba(56, 191, 212, 0.24);
+  --ribbon-stroke: rgba(56, 191, 212, 0.48);
+  --terrain-band: rgba(148, 163, 184, 0.16);
+  --night-band: rgba(255, 255, 255, 0.035);
+  --rain-zone: rgba(251, 146, 60, 0.2);
+  --crust-zone: rgba(248, 113, 113, 0.18);
+  --cold-zone: rgba(56, 191, 212, 0.18);
+  --warm-zone: rgba(251, 146, 60, 0.25);
   --shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
 }
 
@@ -1103,8 +1139,449 @@ a:hover {
 .cam-group-snoqualmie .cam-group-dot { background: #6366f1; }
 .cam-group-xc .cam-group-dot { background: #059669; }
 
+/* =========================================================================
+   OPTION B: VERTICAL SNOW-STAKE GAUGES + FREEZING-LINE MARKER (NOW TAB)
+   ========================================================================= */
+.opt-b-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+.opt-b-card {
+  background: var(--surface-2);
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
+  padding: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.opt-b-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  background: var(--surface);
+}
+
+.opt-b-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.opt-b-head-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.opt-b-title {
+  font-weight: 800;
+  font-size: 0.92rem;
+  line-height: 1.2;
+}
+
+.opt-b-sub {
+  font-size: 0.72rem;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.opt-b-viz {
+  margin-top: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 7px 7px 5px;
+}
+
+.opt-b-viz svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.opt-b-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+
+.num-cell {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 4px;
+  text-align: center;
+}
+
+.num-cell .k {
+  font-size: 0.65rem;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+.num-cell .v {
+  font-size: 0.85rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  margin-top: 1px;
+}
+
+.num-cell.hi {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* =========================================================================
+   UPGRADED FORECAST: 7-DAY BEST-WINDOW STRIP & 3-PANEL METEOGRAM
+   ========================================================================= */
+.verdict-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--accent-soft);
+  border: 1.5px solid var(--accent);
+  margin-bottom: 12px;
+}
+
+.verdict-main {
+  font-size: 0.92rem;
+  font-weight: 800;
+}
+
+.verdict-sub {
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.day-strip {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.day-col {
+  background: var(--surface-2);
+  border: 1.5px solid var(--border);
+  border-radius: 11px;
+  padding: 8px 5px 7px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  min-width: 0;
+}
+
+.day-col.best {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.day-col.selected {
+  box-shadow: 0 0 0 2px var(--accent);
+  border-color: var(--accent);
+}
+
+.day-col.rain-day {
+  border-color: var(--orange);
+  background: var(--orange-bg);
+}
+
+.day-hdr {
+  text-align: center;
+  line-height: 1.15;
+}
+
+.day-dow {
+  font-size: 0.8rem;
+  font-weight: 800;
+}
+
+.day-date {
+  font-size: 0.67rem;
+  color: var(--muted);
+}
+
+.day-slot {
+  font-size: 0.63rem;
+  font-weight: 800;
+  padding: 2px 5px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+.slot-star  { background: var(--green-bg); color: var(--green); }
+.slot-night { background: var(--yellow-bg); color: var(--yellow); }
+.slot-warn  { background: var(--orange-bg); color: var(--orange); }
+.slot-dim   { background: var(--surface-3); color: var(--muted); }
+
+.day-bar-wrap {
+  width: 100%;
+  height: 76px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 3px;
+}
+
+.day-amt {
+  font-size: 0.8rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.day-bar-track {
+  width: 34px;
+  max-width: 82%;
+  height: 54px;
+  background: var(--surface-3);
+  border-radius: 6px;
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+
+.day-bar-fill {
+  width: 100%;
+  border-radius: 5px 5px 0 0;
+  transition: height 0.2s ease;
+}
+
+.day-whisker {
+  position: absolute;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--text);
+  opacity: 0.55;
+  z-index: 2;
+}
+
+.day-range-lbl {
+  font-size: 0.64rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.frz-pill {
+  width: 100%;
+  text-align: center;
+  font-size: 0.66rem;
+  font-weight: 800;
+  padding: 2px 3px;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.frz-cold { background: var(--green-bg); color: var(--green); }
+.frz-mix  { background: var(--yellow-bg); color: var(--yellow); }
+.frz-rain { background: var(--red-bg); color: var(--red); }
+
+.day-disc {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--text);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.day-detail {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.8rem;
+}
+
+.legend-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 0.73rem;
+  color: var(--muted);
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.lg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.lg-swatch {
+  width: 11px;
+  height: 9px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.lg-line {
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+/* =========================================================================
+   UPGRADED HISTORY: STATION FOCUS CARDS, CRUST BANNER & SNAPSHOT STRIP
+   ========================================================================= */
+.station-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.st-card {
+  background: var(--surface-2);
+  border: 1.5px solid var(--border);
+  border-radius: 11px;
+  padding: 9px 11px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.st-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  background: var(--surface);
+}
+
+.st-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.st-name {
+  font-weight: 800;
+  font-size: 0.88rem;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.st-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.st-metrics {
+  font-size: 0.85rem;
+  font-weight: 800;
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.st-meta {
+  font-size: 0.72rem;
+  color: var(--muted);
+  margin-top: 3px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.diag-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  margin-bottom: 10px;
+  font-size: 0.8rem;
+  border: 1.5px solid var(--orange);
+  background: var(--orange-bg);
+}
+
+.diag-banner.buried {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.diag-banner.clean {
+  border-color: var(--green);
+  background: var(--green-bg);
+}
+
+.snap-strip {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.79rem;
+}
+
+.snap-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+@media (max-width: 680px) {
+  .day-strip { gap: 4px; }
+  .day-col { padding: 6px 2px; border-radius: 9px; gap: 4px; }
+  .day-dow { font-size: 0.72rem; }
+  .day-date { font-size: 0.6rem; }
+  .day-slot { font-size: 0.54rem; padding: 1px 3px; }
+  .day-bar-wrap { height: 64px; }
+  .day-bar-track { width: 22px; height: 44px; }
+  .day-amt { font-size: 0.7rem; }
+  .day-range-lbl { display: none; }
+  .frz-pill { font-size: 0.57rem; padding: 2px 1px; }
+  .day-disc { font-size: 0.58rem; }
+}
+
 /* Responsive Desktop Layout */
 @media (min-width: 720px) {
+  .station-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .opt-b-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
   .brand-sub {
     display: block;
   }

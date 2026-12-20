@@ -12,6 +12,8 @@ import {
   buildWeeklyPlan,
   findForecastWindows,
   findClosestHistoryPoint,
+  computeDailyModelSpread,
+  analyzeRainFreezeCycle,
   formatFreshness,
   cacheBustUrl,
   classifyPrecipHour,
@@ -27,6 +29,7 @@ import {
 } from './snow-engine.js';
 import {
   renderCascadesMap,
+  renderSnowStakeGaugeSvg,
   renderForecastChart,
   renderHistoryCharts,
   renderDriveRouteMap,
@@ -61,9 +64,12 @@ const state = {
   camFilter: 'all',
   camAutoRefresh: true,
   historyLookbackHours: 48,
+  historyFocusStationId: null,
   visibleHistoryStations: new Set(['791:WA:SNTL', '672:WA:SNTL', '788:WA:SNTL']),
   selectedHistoryTs: null,
   visibleModels: new Set(FORECAST_MODELS.map((m) => m.id)),
+  showForecastGhostModels: false,
+  selectedForecastDayIdx: null,
   selectedForecastIdx: null,
   lightboxCamId: null,
   selectedIntelModel: null,
@@ -644,15 +650,18 @@ function renderNowTab() {
   const nextStevensPeak = getNextBlackoutDate('stevens', state.nowMs);
   const nextSnoqPeak = getNextBlackoutDate('snoqualmie', state.nowMs);
 
-  // Build 3-location visual At-a-Glance check (Stevens, Snoqualmie, Cabin / Crystal XC)
+  // Build 3-location Option B visual At-a-Glance check (Vertical Snow-Stake Gauges + 32°F Freeze vs Terrain)
   const glanceEntries = [
     { key: 'stevens', title: 'Stevens Pass', snap: stevensSnap },
     { key: 'snoqualmie', title: 'Summit at Snoqualmie', snap: snoqSnap },
-    { key: 'xc', title: 'Cabin Creek / Crystal XC', snap: cabinSnap },
+    { key: 'xc', title: 'Cabin / Crystal XC', snap: cabinSnap },
   ];
-  const maxTotalSnow = Math.max(
-    24,
-    ...glanceEntries.map((g) => Math.max(g.snap.baseDepthIn || 0, g.snap.snow48In || 0, g.snap.snow24In || 0))
+  const maxStakeBase = Math.max(
+    80,
+    Math.ceil(
+      (Math.max(...glanceEntries.map((g) => Math.max(Number(g.snap.baseDepthIn) || 0, Number(g.snap.snow48In) || 0))) + 8) /
+        20
+    ) * 20
   );
 
   // Location sub-tab specific body
@@ -957,61 +966,51 @@ function renderNowTab() {
         : ''
     }
 
-    <!-- Visual At-a-Glance Summary (Status + Snow Quality + Stacked Snow Levels) -->
+    <!-- Visual At-a-Glance Summary (Option B: Vertical Snow-Stake Gauges + 32°F Freezing-Line Marker) -->
     <div class="card" id="at-a-glance-card">
       <div class="card-header">
         <div>
           <h2 class="card-title">Conditions At a Glance</h2>
-          <p class="card-sub">Status, snow quality, and stacked snow depth · tap a location to inspect below</p>
+          <p class="card-sub">Snowpack stake strata &amp; live ${state.unitSystem === 'metric' ? '0°C' : '32°F'} freezing line vs terrain · tap any card to inspect below</p>
         </div>
-        <div class="snow-legend" aria-label="Snow depth bar legend">
-          <span><span class="snow-swatch snow-seg-base"></span>Base</span>
-          <span><span class="snow-swatch snow-seg-48h"></span>48h</span>
-          <span><span class="snow-swatch snow-seg-24h"></span>24h</span>
-          <span><span class="snow-swatch snow-seg-12h"></span>12h</span>
+        <div class="snow-legend" aria-label="Snow stake legend">
+          <span><span class="snow-swatch" style="background:var(--base-fill)"></span>Base</span>
+          <span><span class="snow-swatch" style="background:var(--snow-48)"></span>48h</span>
+          <span><span class="snow-swatch" style="background:var(--snow-24)"></span>24h</span>
+          <span><span class="snow-swatch" style="background:var(--snow-12)"></span>12h</span>
         </div>
       </div>
 
-      <div class="glance-list">
+      <div class="opt-b-grid">
         ${glanceEntries
           .map((g) => {
             const st = computeAtAGlanceStatus(g.snap);
-            const base = Math.max(0, Number(g.snap.baseDepthIn) || 0);
             const s48 = Math.max(0, Number(g.snap.snow48In) || 0);
             const s24 = Math.max(0, Number(g.snap.snow24In) || 0);
             const s12 = Math.max(0, Number(g.snap.snow12In) || 0);
-            const totalBar = Math.max(base, s48, s24, s12);
-            const olderBase = Math.max(0, totalBar - s48);
-            const band48 = Math.max(0, s48 - s24);
-            const band24 = Math.max(0, s24 - s12);
-            const band12 = s12;
-            const pct = (v) => ((v / maxTotalSnow) * 100).toFixed(1);
             const isSel = subTab === g.key;
-            return `<article class="glance-row ${isSel ? 'active' : ''}" data-now-subtab="${esc(g.key)}" tabindex="0" role="button" aria-label="View ${esc(g.title)} details">
-              <span class="status-glyph ${esc(st.cls)}" title="${esc(st.note)}" aria-label="${esc(st.note)}">${st.glyph}</span>
-              <div>
-                <div class="glance-top">
-                  <div>
-                    <strong style="font-size:0.92rem">${esc(g.title)}</strong>
-                    <span class="small muted" style="margin-left:6px">${esc(st.note)} · ${g.snap.driveRoute ? `${g.snap.driveRoute.durationMin}m` : `${g.snap.baselineDriveMin}m`}</span>
-                  </div>
-                  <div class="chip-row">
-                    ${renderSnowQualityChip(g.snap)}
-                    <span class="metric-kv">${esc(fmtTemp(g.snap.tempF, state.unitSystem))}</span>
+            const driveMin = g.snap.driveRoute ? `${g.snap.driveRoute.durationMin}m` : `${g.snap.baselineDriveMin}m`;
+            return `<article class="glance-row opt-b-card ${isSel ? 'active' : ''}" data-now-subtab="${esc(g.key)}" tabindex="0" role="button" aria-label="View ${esc(g.title)} details">
+              <div class="opt-b-head">
+                <div class="opt-b-head-left">
+                  <span class="status-glyph ${esc(st.cls)}" title="${esc(st.note)}" aria-label="${esc(st.note)}">${st.glyph}</span>
+                  <div style="min-width:0">
+                    <div class="opt-b-title">${esc(g.title)}</div>
+                    <div class="opt-b-sub">${esc(st.note)} · ${esc(fmtTemp(g.snap.tempF, state.unitSystem))} · ${esc(driveMin)}</div>
                   </div>
                 </div>
-                <div class="snow-stack-track" role="img" aria-label="${esc(g.title)} snowpack: base ${fmtDepth(base, state.unitSystem)}, 48h ${fmtSnow(s48, state.unitSystem)}, 24h ${fmtSnow(s24, state.unitSystem)}, 12h ${fmtSnow(s12, state.unitSystem)}">
-                  ${olderBase > 0 ? `<div class="snow-seg snow-seg-base" style="width:${pct(olderBase)}%" title="Base depth"></div>` : ''}
-                  ${band48 > 0 ? `<div class="snow-seg snow-seg-48h" style="width:${pct(band48)}%" title="24–48h snow"></div>` : ''}
-                  ${band24 > 0 ? `<div class="snow-seg snow-seg-24h" style="width:${pct(band24)}%" title="12–24h snow"></div>` : ''}
-                  ${band12 > 0 ? `<div class="snow-seg snow-seg-12h" style="width:${pct(band12)}%" title="Last 12h snow"></div>` : ''}
-                </div>
-                <div class="small muted" style="margin-top:4px;display:flex;flex-wrap:wrap;gap:10px">
-                  <span>Base <strong>${esc(fmtDepth(g.snap.baseDepthIn, state.unitSystem))}</strong></span>
-                  <span>48h <strong>${esc(fmtSnow(s48, state.unitSystem))}</strong></span>
-                  <span>24h <strong>${esc(fmtSnow(s24, state.unitSystem))}</strong></span>
-                  <span>12h <strong>${esc(fmtSnow(s12, state.unitSystem))}</strong></span>
-                </div>
+                ${renderSnowQualityChip(g.snap)}
+              </div>
+
+              <div class="opt-b-viz">
+                ${renderSnowStakeGaugeSvg(g.snap, maxStakeBase, state.unitSystem)}
+              </div>
+
+              <div class="opt-b-metrics">
+                <div class="num-cell"><div class="k">Base</div><div class="v">${esc(fmtDepth(g.snap.baseDepthIn, state.unitSystem))}</div></div>
+                <div class="num-cell"><div class="k">48h</div><div class="v">${esc(fmtSnow(s48, state.unitSystem))}</div></div>
+                <div class="num-cell ${s24 >= 6 ? 'hi' : ''}"><div class="k">24h</div><div class="v">${esc(fmtSnow(s24, state.unitSystem))}</div></div>
+                <div class="num-cell ${s12 >= 3 ? 'hi' : ''}"><div class="k">12h</div><div class="v">${esc(fmtSnow(s12, state.unitSystem))}</div></div>
               </div>
             </article>`;
           })
@@ -1372,14 +1371,25 @@ function renderHistoryTab() {
         windGustMph: pt.windGustMph ?? nearestWx?.windGustMph ?? null,
       };
     });
+    const points = combinedPoints.length ? combinedPoints : wxPoints;
+    const cycle = analyzeRainFreezeCycle(points, state.nowMs, state.historyLookbackHours);
     return {
       ...st,
       wx,
-      points: combinedPoints.length ? combinedPoints : wxPoints,
+      points,
+      cycle,
     };
   });
 
-  const enabledSeries = mergedSeries.filter((s) => state.visibleHistoryStations.has(s.id));
+  // Smart focus default: highlight any station with an exposed rain-freeze crust first, else Stevens
+  if (!state.historyFocusStationId || !mergedSeries.some((s) => s.id === state.historyFocusStationId)) {
+    const exposed = mergedSeries.find((s) => s.cycle.state === 'exposed' || s.cycle.state === 'thin-cover');
+    state.historyFocusStationId = (exposed || mergedSeries[0]).id;
+  }
+  const focusSeries = mergedSeries.find((s) => s.id === state.historyFocusStationId) || mergedSeries[0];
+  const enabledSeries = mergedSeries.filter(
+    (s) => state.visibleHistoryStations.has(s.id) || s.id === focusSeries.id
+  );
   const lookbacks = [
     { h: 24, label: '24h' },
     { h: 48, label: '48h' },
@@ -1387,60 +1397,73 @@ function renderHistoryTab() {
     { h: 168, label: '7d' },
   ];
 
+  const containerWidth = Math.max(
+    336,
+    Math.min(1120, Math.round((root.clientWidth || document.querySelector('.app-main')?.clientWidth || window.innerWidth) - 32))
+  );
   const charts = renderHistoryCharts(enabledSeries, {
     lookbackHours: state.historyLookbackHours,
     selectedTs: state.selectedHistoryTs,
+    focusStationId: focusSeries.id,
+    focusCycle: focusSeries.cycle,
     unitSystem: state.unitSystem,
     nowMs: state.nowMs,
+    containerWidth,
   });
 
-  const rollKey =
-    state.historyLookbackHours === 24
-      ? 'roll24h'
-      : state.historyLookbackHours === 48
-        ? 'roll48h'
-        : state.historyLookbackHours === 72
-          ? 'roll72h'
-          : 'roll7d';
-
-  let inspectMarkup = '';
-  if (state.selectedHistoryTs != null) {
-    const timeLabel = fmtShortDateTime(new Date(state.selectedHistoryTs).toISOString());
-    inspectMarkup = `<div class="inspect-card">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-        <strong>Historical Snapshot — ${esc(timeLabel)}</strong>
-        <button class="icon-btn" type="button" id="clear-hist-inspect">Clear</button>
-      </div>
-      <div class="grid-3" style="margin-top:8px">
-        ${enabledSeries
-          .map((s) => {
-            const pt = findClosestHistoryPoint(s.points, state.selectedHistoryTs, 70 * 60_000);
-            if (!pt) {
-              return `<div class="model-cell"><strong>${esc(s.shortName)}</strong><div class="small muted">No reading nearby</div></div>`;
-            }
-            const pType = classifyPrecipHour({
-              snowfallIn: pt.snowfallIn,
-              rainIn: pt.rainIn,
-              precipIn: pt.precipDeltaIn ?? pt.precipIn,
-              tempF: pt.tempF,
-            });
-            return `<div class="model-cell">
-              <strong style="color:${esc(s.color)}">${esc(s.shortName)}</strong>
-              <div class="small">Depth: <strong>${esc(fmtDepth(pt.snowDepthIn, state.unitSystem))}</strong> · Temp: <strong>${esc(fmtTemp(pt.tempF, state.unitSystem))}</strong></div>
-              <div class="small muted">Precip: <strong>${esc(pType.toUpperCase())}</strong> (${esc(fmtSnow(pt.snowfallIn, state.unitSystem))} snow / ${Number(pt.rainIn || 0).toFixed(2)}" rain) · Wind: ${esc(fmtWind(pt.windMph, state.unitSystem))} (g ${esc(fmtWind(pt.windGustMph, state.unitSystem))})</div>
-            </div>`;
-          })
-          .join('')}
-      </div>
-    </div>`;
+  // Synchronized crosshair readout footer
+  let snapStripHtml = '';
+  const focusPtsInWin = focusSeries.points.filter(
+    (p) => p.ts >= state.nowMs - state.historyLookbackHours * 3600_000 && p.ts <= state.nowMs + 3600_000
+  );
+  const activeTs = state.selectedHistoryTs ?? focusPtsInWin[focusPtsInWin.length - 1]?.ts ?? null;
+  if (activeTs != null) {
+    const pt = findClosestHistoryPoint(focusSeries.points, activeTs, 70 * 60_000);
+    if (pt) {
+      const pType = classifyPrecipHour({
+        snowfallIn: pt.snowfallIn,
+        rainIn: pt.rainIn,
+        precipIn: pt.precipDeltaIn ?? pt.precipIn,
+        tempF: pt.tempF,
+      });
+      const inRain = focusSeries.cycle.rainSpan && activeTs >= focusSeries.cycle.rainSpan[0] && activeTs <= focusSeries.cycle.rainSpan[1];
+      const inCrust = focusSeries.cycle.crustSpan && activeTs >= focusSeries.cycle.crustSpan[0] && activeTs <= focusSeries.cycle.crustSpan[1];
+      const phase = inRain
+        ? 'Rain Pulse (Wet)'
+        : inCrust
+          ? 'Refreeze Crust Window'
+          : pType === 'snow'
+            ? 'Cold Snowfall'
+            : 'Dry / Calm';
+      const phaseCls = inRain ? 'orange' : inCrust ? 'red' : pType === 'snow' ? 'epic' : 'green';
+      const timeLabel = fmtShortDateTime(new Date(activeTs).toISOString());
+      snapStripHtml = `<div class="snap-strip">
+        <div><strong>${state.selectedHistoryTs != null ? 'Crosshair' : 'Latest'}: ${esc(timeLabel)}</strong> · ${esc(focusSeries.shortName)}</div>
+        <div class="snap-pills">
+          <span class="badge badge-${phaseCls}">${esc(phase)}</span>
+          ${pt.snowDepthIn != null ? `<span class="badge badge-info">Depth ${esc(fmtDepth(pt.snowDepthIn, state.unitSystem))}</span>` : ''}
+          <span class="badge badge-${pt.tempF != null && pt.tempF > 32 ? 'orange' : 'epic'}">${esc(fmtTemp(pt.tempF, state.unitSystem))}</span>
+          <span class="badge badge-${(pt.windGustMph || 0) >= 35 ? 'red' : 'green'}">Wind ${esc(fmtWind(pt.windMph, state.unitSystem))} (g ${esc(fmtWind(pt.windGustMph, state.unitSystem))})</span>
+          ${state.selectedHistoryTs != null ? '<button class="icon-btn" type="button" id="clear-hist-inspect">Reset</button>' : ''}
+        </div>
+      </div>`;
+    }
   }
+
+  const diagBannerCls =
+    focusSeries.cycle.state === 'clean'
+      ? 'diag-banner clean'
+      : focusSeries.cycle.buried
+        ? 'diag-banner buried'
+        : 'diag-banner';
+  const lbLabel = lookbacks.find((l) => l.h === state.historyLookbackHours)?.label || `${state.historyLookbackHours}h`;
 
   root.innerHTML = `
     <div class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Snowpack, Rain/Snow &amp; Weather History</h2>
-          <p class="card-sub">Spot rain-then-freeze crust cycles · Click any chart to inspect synchronized multi-station observations</p>
+          <h2 class="card-title">${esc(lbLabel)} Alpine History Meteogram</h2>
+          <p class="card-sub">Tap a station to focus precip bars &amp; wind gusts · Tap timeline to scrub all 4 panels together</p>
         </div>
         <div class="chip-row">
           ${lookbacks
@@ -1451,56 +1474,48 @@ function renderHistoryTab() {
         </div>
       </div>
 
-      <!-- Summary Stat Tiles -->
-      <div class="grid-3" style="margin-bottom:10px">
+      <!-- Focus Station Switcher Cards -->
+      <div class="station-grid">
         ${mergedSeries
           .map((s) => {
-            const roll = s.wx?.[rollKey] || s[rollKey] || {};
-            const rainFreeze = roll.hadRainThenFreeze;
-            return `<div class="pass-box ${rainFreeze ? 'warn' : ''}">
-              <div style="display:flex;justify-content:space-between;align-items:center">
-                <strong style="color:${esc(s.color)}">${esc(s.shortName)}</strong>
+            const c = s.cycle;
+            const isFocus = s.id === focusSeries.id;
+            const deltaStr =
+              c.deltaDepthIn != null
+                ? ` (${c.deltaDepthIn >= 0 ? '+' : ''}${fmtSnow(c.deltaDepthIn, state.unitSystem)})`
+                : '';
+            return `<article class="st-card ${isFocus ? 'active' : ''}" data-hist-focus="${esc(s.id)}" role="button" tabindex="0">
+              <div class="st-top">
+                <span class="st-name"><span class="st-dot" style="background:${esc(s.color)}"></span>${esc(s.shortName)}</span>
                 <span class="small muted">${esc(fmtElev(s.elevFt, state.unitSystem))}</span>
               </div>
-              <div style="font-weight:800;margin-top:3px">Depth ${esc(fmtDepth(s.latest?.snowDepthIn, state.unitSystem))} · ${esc(fmtTemp(s.latest?.tempF, state.unitSystem))}</div>
-              <div class="small muted">Window: +${esc(fmtSnow(roll.snowIn ?? 0, state.unitSystem))} snow · ${Number(roll.rainIn ?? 0).toFixed(2)}" rain ${rainFreeze ? '· ⚠ Rain→Freeze cycle' : ''}</div>
-            </div>`;
+              <div class="st-metrics">Depth ${esc(fmtDepth(c.latestDepthIn ?? s.latest?.snowDepthIn, state.unitSystem))}<span style="color:${(c.deltaDepthIn || 0) >= 3 ? 'var(--accent)' : 'var(--muted)'}">${esc(deltaStr)}</span> · ${esc(fmtTemp(c.latestTempF ?? s.latest?.tempF, state.unitSystem))}</div>
+              <div class="st-meta">
+                <span>+${esc(fmtSnow(c.totalSnowIn, state.unitSystem))} snow · ${c.totalRainIn.toFixed(2)}" rain</span>
+                <span class="badge badge-${esc(c.verdictCls)}" style="padding:2px 7px;font-size:0.66rem">${esc(c.verdict)}</span>
+              </div>
+            </article>`;
           })
           .join('')}
       </div>
 
-      <!-- Station Checkboxes -->
-      <div class="chart-legend">
-        ${mergedSeries
-          .map(
-            (s) => `<label class="legend-item">
-              <input type="checkbox" data-hist-station="${esc(s.id)}" ${state.visibleHistoryStations.has(s.id) ? 'checked' : ''} />
-              <span class="legend-dot" style="background:${esc(s.color)}"></span>
-              <span>${esc(s.shortName)}</span>
-            </label>`
-          )
-          .join('')}
-        ${
-          state.visibleHistoryStations.size < mergedSeries.length
-            ? '<button class="icon-btn" type="button" id="hist-show-all">Show all</button>'
-            : ''
-        }
+      <!-- Rain->Freeze Crust Diagnosis Banner -->
+      <div class="${diagBannerCls}">
+        <div><strong>${esc(focusSeries.shortName)}:</strong> ${esc(focusSeries.cycle.diagnosis)}</div>
+        <span class="badge badge-${esc(focusSeries.cycle.verdictCls)}">${esc(focusSeries.cycle.verdict)}</span>
       </div>
 
-      ${inspectMarkup}
+      <!-- Legend -->
+      <div class="legend-inline">
+        <span class="lg-item"><span class="lg-swatch" style="background:#f97316"></span>Rain (&gt;32°F)</span>
+        <span class="lg-item"><span class="lg-swatch" style="background:#a855f7"></span>Mix</span>
+        <span class="lg-item"><span class="lg-swatch" style="background:#38bdf8"></span>Snow</span>
+        <span class="lg-item"><span class="lg-swatch" style="background:var(--crust-zone);border:1px solid var(--red)"></span>Refreeze Crust Zone</span>
+        <span class="lg-item"><span class="lg-swatch" style="background:var(--night-band);border:1px solid var(--border)"></span>Overnight (6p–6a)</span>
+      </div>
 
-      <div style="margin-top:10px">
-        <div class="small" style="font-weight:800;margin-bottom:4px">1. Snow Depth &amp; Hourly Precip Type <span class="muted">(Blue bars = Snow · Purple = Mix · Orange = Rain)</span></div>
-        ${charts.precipSvg}
-      </div>
-      <div style="margin-top:12px">
-        <div class="small" style="font-weight:800;margin-bottom:4px">2. Air Temperature <span class="muted">(Dashed 32°F / 0°C freezing line)</span></div>
-        ${charts.tempSvg}
-      </div>
-      <div style="margin-top:12px">
-        <div class="small" style="font-weight:800;margin-bottom:4px">3. Wind Speed &amp; Gusts <span class="muted">(Solid = sustained · Dotted = gusts)</span></div>
-        ${charts.windSvg}
-      </div>
+      ${charts.unifiedSvg}
+      ${snapStripHtml}
     </div>
 
     <!-- Original Telemetry Sources Directory -->
@@ -1519,7 +1534,7 @@ function renderHistoryTab() {
 }
 
 // =========================================================================
-// TAB 4: PLAN & FORECAST
+// TAB 4: FORECAST (7-Day Decision Strip + Synchronized 3-Panel Meteogram)
 // =========================================================================
 function renderPlanTab() {
   const root = document.getElementById('plan-root');
@@ -1535,14 +1550,109 @@ function renderPlanTab() {
   const spot = SPOT_MAP[state.forecastSpotId] || SPOTS[0];
   const spotFc = fcAll.bySpot[spot.id] || Object.values(fcAll.bySpot)[0];
   const hours = spotFc?.hours || [];
+  const dailyList = (spotFc?.daily || []).slice(0, 7);
   const windows = findForecastWindows(hours, spot.baseElevFt);
+  const dailySpread = computeDailyModelSpread(hours, state.visibleModels);
 
+  // Build OpenSnow-style 7-Day Decision Strip metadata
+  const shortDisc = (primary) => {
+    if (/Snowboard/i.test(primary)) return 'Board';
+    if (/Alpine/i.test(primary)) return 'Ski';
+    if (/Snowskate/i.test(primary)) return 'Skate';
+    if (/Classic/i.test(primary)) return 'Classic';
+    if (/Skate XC/i.test(primary)) return 'Skate XC';
+    return 'Hold';
+  };
+
+  let bestDayIdx = 0;
+  let bestDayScore = -1;
+  const dayCards = dailyList.map((d, idx) => {
+    const p = getPacificParts(`${d.dateKey}T12:00:00-08:00`);
+    const pass = evaluatePassAccess(spot.id, `${d.dateKey}T11:00:00-08:00`);
+    const spread = dailySpread[d.dateKey] || {
+      medianSnowIn: d.snowIn,
+      minSnowIn: d.snowIn,
+      maxSnowIn: d.snowIn,
+      confidence: 'Med',
+    };
+    const pick = recommendDiscipline(
+      {
+        snow24In: d.snowIn,
+        rain24In: d.rainIn,
+        tempF: d.tempAvgF,
+        windGustMph: d.maxWindGustMph,
+        freezingLevelFt: d.avgFreezingFt,
+        baseElevFt: spot.baseElevFt,
+        hadRainThenFreeze: d.hadRainThenFreeze,
+      },
+      spot.type
+    );
+    const isRainDay = (d.rainIn || 0) >= 0.25 && (d.avgFreezingFt || 0) > spot.baseElevFt && d.rainIn * 5 > (d.snowIn || 0);
+    let slot = 'ALL DAY';
+    let slotCls = 'slot-dim';
+    if (isRainDay) {
+      slot = 'RAIN ⚠';
+      slotCls = 'slot-warn';
+    } else if (spot.type === 'xc') {
+      slot = p.dow === 0 || p.dow === 6 ? 'XC ★' : 'XC';
+      slotCls = p.dow === 0 || p.dow === 6 ? 'slot-star' : 'slot-dim';
+    } else if (pass.status === 'blackout-no-night') {
+      slot = 'BLKOUT';
+      slotCls = 'slot-warn';
+    } else if (pass.status === 'night-only') {
+      slot = '3p+ NGT';
+      slotCls = 'slot-night';
+    } else if (p.dow === 1) {
+      slot = 'MON ★';
+      slotCls = 'slot-star';
+    } else if (p.dow === 5) {
+      slot = 'FRI ★';
+      slotCls = 'slot-star';
+    }
+
+    const slotBonus = spot.type === 'xc' ? (p.dow === 0 || p.dow === 6 ? 12 : 0) : p.dow === 1 ? 16 : p.dow === 5 ? 11 : pass.status === 'blackout-no-night' ? -60 : 0;
+    const score = pick.score + slotBonus - (isRainDay ? 35 : 0);
+    if (score > bestDayScore) {
+      bestDayScore = score;
+      bestDayIdx = idx;
+    }
+
+    return {
+      idx,
+      d,
+      p,
+      pass,
+      spread,
+      pick,
+      isRainDay,
+      slot,
+      slotCls,
+      shortDisc: shortDisc(pick.primary),
+    };
+  });
+
+  if (dayCards[bestDayIdx]) dayCards[bestDayIdx].isBest = true;
+  const selectedDayIdx =
+    state.selectedForecastDayIdx != null && dayCards[state.selectedForecastDayIdx]
+      ? state.selectedForecastDayIdx
+      : bestDayIdx;
+  const selDay = dayCards[selectedDayIdx] || dayCards[0] || null;
+
+  const containerWidth = Math.max(
+    336,
+    Math.min(1120, Math.round((root.clientWidth || document.querySelector('.app-main')?.clientWidth || window.innerWidth) - 32))
+  );
   const chartSvg = renderForecastChart(hours, {
     visibleModels: state.visibleModels,
+    showGhostModels: state.showForecastGhostModels,
     selectedIndex: state.selectedForecastIdx,
+    selectedDayKey: selDay?.d.dateKey || null,
     windows,
     baseElevFt: spot.baseElevFt,
+    summitElevFt: spot.summitElevFt,
+    spotName: spot.shortName,
     unitSystem: state.unitSystem,
+    containerWidth,
   });
 
   // Click-to-inspect per-model breakdown
@@ -1581,45 +1691,20 @@ function renderPlanTab() {
     </div>`;
   }
 
-  // Build 6-hour stride matrix rows for next 72h + daily totals for 7d
+  const maxDailySnow = Math.max(8, ...dayCards.map((c) => Math.max(c.d.snowIn || 0, c.spread.maxSnowIn || 0)));
   const matrixCols = hours.filter((_, i) => i % 6 === 0).slice(0, 16);
+  const altRecs = (plan.ranked || [])
+    .slice(1, 3)
+    .map((r) => `${r.dayLabel} ${r.spotName} (${fmtSnow(r.snowIn, state.unitSystem)})`)
+    .join(' · ');
 
   root.innerHTML = `
-    <!-- Weekly Trip Recommender (Mon/Fri vs Weekend Nights + Weekend XC) -->
-    <div class="card" style="border-color: var(--accent)">
+    <!-- 7-Day Best-Window Decision Strip -->
+    <div class="card" id="forecast-strip-card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Weekly Trip Recommender (Next 7 Days)</h2>
-          <p class="card-sub">Prefers Monday (default off) or Friday (shift) for resorts · flags Weekend Nights (3 PM+) if better · Weekend Days for XC</p>
-        </div>
-      </div>
-      <div class="pass-box" style="margin-bottom:10px;border-color:var(--accent);background:var(--accent-soft)">
-        <strong style="font-size:0.95rem">${esc(plan.headline)}</strong>
-      </div>
-
-      <div class="grid-3">
-        ${plan.ranked
-          .map(
-            (r, idx) => `<div class="window-card">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-                <strong>#${idx + 1} ${esc(r.dayLabel)} · ${esc(r.spotName)}</strong>
-                <span class="badge badge-${esc(r.tier)}">${esc(r.discipline)}</span>
-              </div>
-              <div class="small muted" style="margin:3px 0">${esc(r.slot)}${r.spotType !== 'xc' && r.passBadge !== 'Sno-Park Valid' ? ` · <span class="badge badge-${esc(r.passSeverity)}">${esc(r.passBadge)}</span>` : ''}</div>
-              <div class="small"><strong>${esc(fmtSnow(r.snowIn, state.unitSystem))}</strong> snow · Temp ${esc(fmtTemp(r.tempF, state.unitSystem))} · Freeze ${esc(fmtElev(r.freezingFt, state.unitSystem))}</div>
-              <div class="small muted" style="margin-top:3px">${esc(r.reason)}</div>
-            </div>`
-          )
-          .join('')}
-      </div>
-    </div>
-
-    <!-- 7-Day Multi-Model Forecast Chart -->
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">7-Day Multi-Model Forecast — ${esc(spot.name)}</h2>
-          <p class="card-sub">Solid lines = hourly snowfall by model · Dotted pink = freezing level · Orange bars = rain · Tap chart to inspect</p>
+          <h2 class="card-title">7-Day Best-Window Strip — ${esc(spot.name)} (${esc(fmtElev(spot.baseElevFt, state.unitSystem))}–${esc(fmtElev(spot.summitElevFt, state.unitSystem))})</h2>
+          <p class="card-sub">Daily snow bars + multi-model spread whiskers + ${state.unitSystem === 'metric' ? '0°C' : '32°F'} snow-level vs base check · tailored to Mon/Fri off days &amp; Weekend 3 PM+ nights</p>
         </div>
         <div class="chip-row">
           ${SPOTS.map(
@@ -1628,20 +1713,125 @@ function renderPlanTab() {
         </div>
       </div>
 
-      <div class="chart-legend">
-        ${FORECAST_MODELS.map(
-          (m) => `<label class="legend-item">
-            <input type="checkbox" data-fc-model="${esc(m.id)}" ${state.visibleModels.has(m.id) ? 'checked' : ''} />
-            <span class="legend-dot" style="background:${esc(m.color)}"></span>
-            <span>${esc(m.label)}</span>
-          </label>`
-        ).join('')}
-        ${
-          state.visibleModels.size < FORECAST_MODELS.length
-            ? '<button class="icon-btn" type="button" id="fc-show-all">Show all</button>'
-            : ''
-        }
+      <div class="verdict-banner">
+        <div>
+          <div class="verdict-main">★ ${esc(plan.headline)}</div>
+          ${altRecs ? `<div class="verdict-sub">Also strong: ${esc(altRecs)}</div>` : ''}
+        </div>
+        ${selDay ? `<span class="badge badge-${selDay.spread.confidence === 'High' ? 'green' : selDay.spread.confidence === 'Wide Spread' ? 'yellow' : 'info'}">${esc(selDay.spread.confidence === 'Wide Spread' ? 'Wide Spread' : `${selDay.spread.confidence} Confidence`)} · ${esc(selDay.p.weekday)}</span>` : ''}
       </div>
+
+      <div class="day-strip">
+        ${dayCards
+          .map((c) => {
+            const barPct = c.isRainDay
+              ? Math.min(100, ((c.d.rainIn || 0) / 1.0) * 82)
+              : Math.min(100, ((c.d.snowIn || 0) / maxDailySnow) * 100);
+            const barColor = c.isRainDay
+              ? 'var(--rain)'
+              : (c.d.snowIn || 0) >= 8
+                ? 'var(--pow-epic)'
+                : (c.d.snowIn || 0) >= 4
+                  ? 'var(--pow-deep)'
+                  : 'var(--pow-light)';
+            const frzFt = c.d.avgFreezingFt;
+            const frzCls =
+              frzFt == null
+                ? 'frz-mix'
+                : frzFt <= spot.baseElevFt - 350
+                  ? 'frz-cold'
+                  : frzFt <= spot.baseElevFt + 400
+                    ? 'frz-mix'
+                    : 'frz-rain';
+            const frzLbl =
+              frzFt == null
+                ? '—'
+                : state.unitSystem === 'metric'
+                  ? `${Math.round(frzFt * 0.3048)}m`
+                  : `${(frzFt / 1000).toFixed(1)}k`;
+            const wBot = Math.min(100, (c.spread.minSnowIn / maxDailySnow) * 100);
+            const wTop = Math.min(100, (c.spread.maxSnowIn / maxDailySnow) * 100);
+            const whisker =
+              !c.isRainDay && c.spread.modelCount >= 2 && c.spread.maxSnowIn - c.spread.minSnowIn >= 0.4
+                ? `<div class="day-whisker" style="bottom:${wBot.toFixed(0)}%;height:${Math.max(4, wTop - wBot).toFixed(0)}%" title="Model spread ${fmtSnow(c.spread.minSnowIn, state.unitSystem)}–${fmtSnow(c.spread.maxSnowIn, state.unitSystem)}"></div>`
+                : '';
+            const amtLbl = c.isRainDay ? `${Number(c.d.rainIn || 0).toFixed(1)}"🌧` : fmtSnow(c.d.snowIn, state.unitSystem);
+            const rangeLbl = c.isRainDay
+              ? 'Rain spike'
+              : c.spread.modelCount >= 2 && c.spread.maxSnowIn > c.spread.minSnowIn
+                ? `${c.spread.minSnowIn}–${fmtSnow(c.spread.maxSnowIn, state.unitSystem)}`
+                : fmtTemp(c.d.tempAvgF, state.unitSystem);
+            return `<div class="day-col ${c.isBest ? 'best' : ''} ${c.isRainDay ? 'rain-day' : ''} ${c.idx === selectedDayIdx ? 'selected' : ''}" data-fc-day="${c.idx}" role="button" tabindex="0">
+              <div class="day-hdr">
+                <div class="day-dow">${esc(c.p.weekday)}</div>
+                <div class="day-date">${c.p.month}/${c.p.day}</div>
+              </div>
+              <span class="day-slot ${c.slotCls}">${esc(c.slot)}</span>
+              <div class="day-bar-wrap">
+                <div class="day-amt" style="color:${c.isRainDay ? 'var(--orange)' : 'var(--text)'}">${esc(amtLbl)}</div>
+                <div class="day-bar-track">
+                  <div class="day-bar-fill" style="height:${Math.max(5, barPct).toFixed(0)}%;background:${barColor}"></div>
+                  ${whisker}
+                </div>
+              </div>
+              <div class="day-range-lbl">${esc(rangeLbl)}</div>
+              <div class="frz-pill ${frzCls}" title="Avg freezing level ${esc(fmtElev(frzFt, state.unitSystem))} vs Base ${esc(fmtElev(spot.baseElevFt, state.unitSystem))}">${esc(frzLbl)}</div>
+              <div class="day-disc">${esc(c.shortDisc)}</div>
+            </div>`;
+          })
+          .join('')}
+      </div>
+
+      ${
+        selDay
+          ? `<div class="day-detail">
+              <div>
+                <strong>${esc(selDay.p.weekday)} ${selDay.p.month}/${selDay.p.day} · ${esc(selDay.pick.primary)} · ${esc(selDay.pick.verdict)}</strong> — ${esc(selDay.pick.reason)}
+              </div>
+              <div class="chip-row">
+                <span class="badge badge-epic">${selDay.isRainDay ? `${Number(selDay.d.rainIn || 0).toFixed(2)}" rain` : `${esc(fmtSnow(selDay.d.snowIn, state.unitSystem))}${selDay.spread.modelCount >= 2 && selDay.spread.maxSnowIn > selDay.spread.minSnowIn ? ` (${selDay.spread.minSnowIn}–${fmtSnow(selDay.spread.maxSnowIn, state.unitSystem)})` : ''}`}</span>
+                <span class="badge badge-${selDay.d.avgFreezingFt != null && selDay.d.avgFreezingFt > spot.baseElevFt ? 'red' : 'green'}">${state.unitSystem === 'metric' ? '0°C' : '32°F'} @ ${esc(fmtElev(selDay.d.avgFreezingFt, state.unitSystem))}</span>
+                <span class="badge badge-${(selDay.d.maxWindGustMph || 0) >= 35 ? 'orange' : 'info'}">Gusts ${esc(fmtWind(selDay.d.maxWindGustMph, state.unitSystem))}</span>
+                ${spot.type !== 'xc' ? `<span class="badge badge-${esc(selDay.pass.severity)}">${esc(selDay.pass.badge)}</span>` : ''}
+              </div>
+            </div>`
+          : ''
+      }
+    </div>
+
+    <!-- Synchronized 3-Panel Ensemble Ribbon, Elevation Band & Wind Gust Profile -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Synchronized 7-Day Ensemble Ribbon &amp; Freezing-Level Profile</h2>
+          <p class="card-sub">Snowfall uncertainty (top) · ${state.unitSystem === 'metric' ? '0°C' : '32°F'} freezing altitude vs ${esc(spot.shortName)} base–summit band (middle) · ridge wind gusts (bottom) · tap to inspect</p>
+        </div>
+        <button id="btn-fc-ghost-models" class="chip-btn ${state.showForecastGhostModels ? 'active' : ''}" type="button">
+          ${state.showForecastGhostModels ? 'Models: Ribbon + 4' : 'Models: Ribbon'}
+        </button>
+      </div>
+
+      <div class="legend-inline">
+        <span class="lg-item"><span class="lg-line" style="background:var(--accent)"></span>Consensus Median</span>
+        <span class="lg-item"><span class="lg-swatch" style="background:var(--ribbon);border:1px solid var(--ribbon-stroke)"></span>Min–Max Model Spread</span>
+        <span class="lg-item"><span class="lg-swatch" style="background:var(--rain);opacity:0.75"></span>Rain / Freeze Above Base</span>
+        <span class="lg-item"><span class="lg-swatch" style="background:var(--terrain-band);border:1px solid var(--muted)"></span>${esc(spot.shortName)} Elevation (${esc(fmtElev(spot.baseElevFt, state.unitSystem))}–${esc(fmtElev(spot.summitElevFt, state.unitSystem))})</span>
+      </div>
+
+      ${
+        state.showForecastGhostModels
+          ? `<div class="chart-legend">
+              ${FORECAST_MODELS.map(
+                (m) => `<label class="legend-item">
+                  <input type="checkbox" data-fc-model="${esc(m.id)}" ${state.visibleModels.has(m.id) ? 'checked' : ''} />
+                  <span class="legend-dot" style="background:${esc(m.color)}"></span>
+                  <span>${esc(m.label)}</span>
+                </label>`
+              ).join('')}
+              ${state.visibleModels.size < FORECAST_MODELS.length ? '<button class="icon-btn" type="button" id="fc-show-all">Show all</button>' : ''}
+            </div>`
+          : ''
+      }
 
       ${chartSvg}
       ${inspectHtml}
@@ -2335,7 +2525,19 @@ function bindEvents() {
     const fcSpot = e.target.closest('[data-fc-spot]');
     if (fcSpot) {
       state.forecastSpotId = fcSpot.dataset.fcSpot;
+      state.selectedForecastDayIdx = null;
       state.selectedForecastIdx = null;
+      renderPlanTab();
+      return;
+    }
+    const fcDay = e.target.closest('[data-fc-day]');
+    if (fcDay) {
+      state.selectedForecastDayIdx = Number(fcDay.dataset.fcDay);
+      renderPlanTab();
+      return;
+    }
+    if (e.target.closest('#btn-fc-ghost-models')) {
+      state.showForecastGhostModels = !state.showForecastGhostModels;
       renderPlanTab();
       return;
     }
@@ -2388,6 +2590,12 @@ function bindEvents() {
     if (e.target.closest('#lb-refresh')) {
       const cam = getAllCams().find((c) => c.id === state.lightboxCamId);
       if (cam) loadCamImage(cam, { force: true });
+      return;
+    }
+    const histFocus = e.target.closest('[data-hist-focus]');
+    if (histFocus) {
+      state.historyFocusStationId = histFocus.dataset.histFocus;
+      renderHistoryTab();
       return;
     }
     const histLb = e.target.closest('[data-hist-lookback]');
@@ -2494,6 +2702,17 @@ function bindEvents() {
       else if (e.key === 'ArrowLeft') stepLightbox(-1);
       else if (e.key === 'ArrowRight') stepLightbox(1);
     }
+  });
+
+  // Re-scale 1:1 responsive Forecast & History meteograms cleanly on viewport resize
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    if (state.tab !== 'plan' && state.tab !== 'history') return;
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (state.tab === 'plan') renderPlanTab();
+      else if (state.tab === 'history') renderHistoryTab();
+    }, 150);
   });
 }
 

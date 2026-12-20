@@ -1273,3 +1273,320 @@ export function fmtWind(mph, unitSystem = 'imperial') {
   if (unitSystem === 'metric') return `${Math.round(v * 1.60934)} km/h`;
   return `${Math.round(v)} mph`;
 }
+
+/**
+ * Compute per-day multi-model snowfall spread (median, min, max, confidence)
+ * from hourly forecast rows across currently enabled models.
+ */
+export function computeDailyModelSpread(hours = [], visibleModels = null) {
+  const activeIds = visibleModels
+    ? [...visibleModels]
+    : FORECAST_MODELS.map((m) => m.id);
+  const byDay = new Map();
+
+  for (const h of hours || []) {
+    if (!h?.dateKey) continue;
+    if (!byDay.has(h.dateKey)) {
+      byDay.set(h.dateKey, {
+        dateKey: h.dateKey,
+        hoursCount: 0,
+        consensusTotal: 0,
+        modelSums: {},
+        modelHours: {},
+      });
+    }
+    const bucket = byDay.get(h.dateKey);
+    bucket.hoursCount += 1;
+    bucket.consensusTotal += Number(h.snowfallIn) || 0;
+    for (const mid of activeIds) {
+      const mv = h.models?.[mid];
+      if (mv && mv.snowfallIn != null) {
+        bucket.modelSums[mid] = (bucket.modelSums[mid] || 0) + Number(mv.snowfallIn);
+        bucket.modelHours[mid] = (bucket.modelHours[mid] || 0) + 1;
+      }
+    }
+  }
+
+  const out = {};
+  for (const [dateKey, b] of byDay.entries()) {
+    const minRequiredHrs = Math.max(1, Math.min(12, Math.floor(b.hoursCount * 0.6)));
+    const totals = Object.entries(b.modelSums)
+      .filter(([mid]) => (b.modelHours[mid] || 0) >= minRequiredHrs)
+      .map(([, sum]) => Math.round(sum * 10) / 10)
+      .sort((a, bVal) => a - bVal);
+
+    const fallback = Math.round(b.consensusTotal * 10) / 10;
+    if (!totals.length) {
+      out[dateKey] = {
+        dateKey,
+        medianSnowIn: fallback,
+        minSnowIn: fallback,
+        maxSnowIn: fallback,
+        modelCount: 0,
+        confidence: 'Med',
+      };
+      continue;
+    }
+
+    const midIdx = Math.floor(totals.length / 2);
+    const median =
+      totals.length % 2 === 1
+        ? totals[midIdx]
+        : Math.round(((totals[midIdx - 1] + totals[midIdx]) / 2) * 10) / 10;
+    const minSnowIn = totals[0];
+    const maxSnowIn = totals[totals.length - 1];
+    const spread = maxSnowIn - minSnowIn;
+    const relSpread = median >= 1 ? spread / median : spread;
+    const confidence =
+      totals.length >= 2 && (spread >= 4.5 || (median >= 3 && relSpread >= 0.65))
+        ? 'Wide Spread'
+        : spread <= 2.2 || relSpread <= 0.35
+          ? 'High'
+          : 'Med';
+
+    out[dateKey] = {
+      dateKey,
+      medianSnowIn: median,
+      minSnowIn,
+      maxSnowIn,
+      modelCount: totals.length,
+      confidence,
+    };
+  }
+  return out;
+}
+
+/**
+ * Analyze historical hourly telemetry for Rain -> Freeze crust cycles,
+ * explicitly distinguishing exposed crust vs crust buried under fresh post-freeze snow.
+ */
+export function analyzeRainFreezeCycle(points = [], nowMs = Date.now(), lookbackHours = 48) {
+  const cutoff = nowMs - lookbackHours * 3600_000;
+  const slice = (points || [])
+    .filter((p) => p && Number.isFinite(p.ts) && p.ts >= cutoff && p.ts <= nowMs + 3600_000)
+    .sort((a, b) => a.ts - b.ts);
+
+  const totalSnowIn = Math.round(slice.reduce((a, p) => a + (Number(p.snowfallIn) || 0), 0) * 10) / 10;
+  const totalRainIn = Math.round(slice.reduce((a, p) => a + (Number(p.rainIn) || 0), 0) * 100) / 100;
+  const maxGustMph = slice.length
+    ? Math.round(Math.max(...slice.map((p) => Number(p.windGustMph ?? p.windMph) || 0)))
+    : 0;
+
+  const depthPts = slice.filter((p) => p.snowDepthIn != null);
+  const firstDepthIn = depthPts.length ? depthPts[0].snowDepthIn : null;
+  const latestDepthIn = depthPts.length ? depthPts[depthPts.length - 1].snowDepthIn : null;
+  const deltaDepthIn =
+    firstDepthIn != null && latestDepthIn != null
+      ? Math.round((latestDepthIn - firstDepthIn) * 10) / 10
+      : null;
+  const latestTempF = [...slice].reverse().find((p) => p.tempF != null)?.tempF ?? null;
+
+  let rainStartTs = null;
+  let rainEndTs = null;
+  let rainHours = 0;
+  let maxRainTempF = null;
+  for (const p of slice) {
+    const isWetRain =
+      (Number(p.rainIn) || 0) >= 0.04 ||
+      ((Number(p.precipDeltaIn) || 0) >= 0.05 && p.tempF != null && p.tempF >= 33.5);
+    if (isWetRain) {
+      if (rainStartTs == null) rainStartTs = p.ts;
+      rainEndTs = p.ts;
+      rainHours += 1;
+      if (p.tempF != null) maxRainTempF = maxRainTempF == null ? p.tempF : Math.max(maxRainTempF, p.tempF);
+    }
+  }
+
+  const fmtTimeShort = (ts) => {
+    if (!ts) return '';
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      weekday: 'short',
+      hour: 'numeric',
+    }).format(new Date(ts));
+  };
+
+  if (rainStartTs == null || (totalRainIn < 0.08 && rainHours < 2)) {
+    const cleanVerdict = totalSnowIn >= 6 ? `✓ Powder Build (+${totalSnowIn}")` : totalSnowIn >= 1.5 ? `✓ Clean Snow (+${totalSnowIn}")` : '✓ Clean Snowpack';
+    return {
+      state: 'clean',
+      buried: true,
+      hasRain: false,
+      rainSpan: null,
+      crustSpan: null,
+      freezeUpTs: null,
+      totalSnowIn,
+      totalRainIn,
+      postFreezeSnowIn: totalSnowIn,
+      maxGustMph,
+      latestDepthIn,
+      deltaDepthIn,
+      latestTempF,
+      verdict: cleanVerdict,
+      verdictCls: 'green',
+      diagnosis:
+        totalSnowIn >= 1
+          ? `Clean snow accumulation over the past ${lookbackHours}h (+${totalSnowIn}" snow, ${totalRainIn.toFixed(2)}" rain, peak ${maxGustMph} mph gusts) — no rain-then-freeze crust detected.`
+          : `Dry, stable window over the past ${lookbackHours}h (${totalRainIn.toFixed(2)}" rain, peak ${maxGustMph} mph gusts) — no rain-then-freeze crust cycle detected.`,
+    };
+  }
+
+  // Look for sub-freezing drop after wet rain starts (requiring rain to end or drop below 32°F after rainStartTs)
+  let freezeUpTs = null;
+  let minPostFreezeTempF = null;
+  let postFreezeSnowIn = 0;
+  let buriedAtTs = null;
+  const lastTs = slice[slice.length - 1]?.ts || nowMs;
+
+  for (const p of slice) {
+    if (p.ts <= rainStartTs) continue;
+    const stillHeavyRain = (Number(p.rainIn) || 0) >= 0.04 && p.tempF != null && p.tempF > 31.5;
+    if (freezeUpTs == null && !stillHeavyRain && p.tempF != null && p.tempF <= 32) {
+      freezeUpTs = p.ts;
+    }
+    if (freezeUpTs != null && p.ts >= freezeUpTs) {
+      if (p.tempF != null) {
+        minPostFreezeTempF = minPostFreezeTempF == null ? p.tempF : Math.min(minPostFreezeTempF, p.tempF);
+      }
+      postFreezeSnowIn += Number(p.snowfallIn) || 0;
+      if (buriedAtTs == null && postFreezeSnowIn >= 3.0) {
+        buriedAtTs = p.ts;
+      }
+    }
+  }
+  postFreezeSnowIn = Math.round(postFreezeSnowIn * 10) / 10;
+
+  if (freezeUpTs == null) {
+    return {
+      state: 'wet-rain',
+      buried: false,
+      hasRain: true,
+      rainSpan: [rainStartTs, Math.max(rainEndTs, rainStartTs + 3600_000)],
+      crustSpan: null,
+      freezeUpTs: null,
+      totalSnowIn,
+      totalRainIn,
+      postFreezeSnowIn: 0,
+      maxGustMph,
+      latestDepthIn,
+      deltaDepthIn,
+      latestTempF,
+      verdict: `⚠ Wet Rain (${totalRainIn.toFixed(2)}")`,
+      verdictCls: 'orange',
+      diagnosis: `Wet rain pulse (${totalRainIn.toFixed(2)}" from ${fmtTimeShort(rainStartTs)}–${fmtTimeShort(rainEndTs)}, up to ${maxRainTempF != null ? Math.round(maxRainTempF) : '—'}°F) — temperatures stayed above freezing so snow is wet/slushy (watch for refreeze overnight).`,
+    };
+  }
+
+  const rainSpan = [rainStartTs, Math.max(rainEndTs, freezeUpTs)];
+
+  if (postFreezeSnowIn >= 3.0) {
+    const crustEnd = Math.max(freezeUpTs + 3600_000, buriedAtTs || lastTs);
+    return {
+      state: 'buried',
+      buried: true,
+      hasRain: true,
+      rainSpan,
+      crustSpan: [freezeUpTs, crustEnd],
+      freezeUpTs,
+      totalSnowIn,
+      totalRainIn,
+      postFreezeSnowIn,
+      maxGustMph,
+      latestDepthIn,
+      deltaDepthIn,
+      latestTempF,
+      verdict: `✓ Crust Buried (+${postFreezeSnowIn}")`,
+      verdictCls: 'green',
+      diagnosis: `Rain→Freeze Cycle Buried: ${totalRainIn.toFixed(2)}" rain (${fmtTimeShort(rainStartTs)}–${fmtTimeShort(rainEndTs)}) froze around ${fmtTimeShort(freezeUpTs)} (${minPostFreezeTempF != null ? Math.round(minPostFreezeTempF) : '—'}°F), then +${postFreezeSnowIn}" fresh snow buried the crust.`,
+    };
+  }
+
+  if (postFreezeSnowIn >= 1.5) {
+    return {
+      state: 'thin-cover',
+      buried: false,
+      hasRain: true,
+      rainSpan,
+      crustSpan: [freezeUpTs, lastTs],
+      freezeUpTs,
+      totalSnowIn,
+      totalRainIn,
+      postFreezeSnowIn,
+      maxGustMph,
+      latestDepthIn,
+      deltaDepthIn,
+      latestTempF,
+      verdict: `! Thin Cover (+${postFreezeSnowIn}")`,
+      verdictCls: 'yellow',
+      diagnosis: `Rain→Freeze with Thin Cover: ${totalRainIn.toFixed(2)}" rain froze at ${fmtTimeShort(freezeUpTs)} (${minPostFreezeTempF != null ? Math.round(minPostFreezeTempF) : '—'}°F) followed by only +${postFreezeSnowIn}" fresh snow — skiable cushion with a firm crust underneath.`,
+    };
+  }
+
+  return {
+    state: 'exposed',
+    buried: false,
+    hasRain: true,
+    rainSpan,
+    crustSpan: [freezeUpTs, lastTs],
+    freezeUpTs,
+    totalSnowIn,
+    totalRainIn,
+    postFreezeSnowIn,
+    maxGustMph,
+    latestDepthIn,
+    deltaDepthIn,
+    latestTempF,
+    verdict: '⚠ Exposed Refreeze Crust',
+    verdictCls: 'red',
+    diagnosis: `Exposed Rain→Freeze Crust: ${totalRainIn.toFixed(2)}" rain fell ${fmtTimeShort(rainStartTs)}–${fmtTimeShort(rainEndTs)}, froze hard at ${fmtTimeShort(freezeUpTs)} (${minPostFreezeTempF != null ? Math.round(minPostFreezeTempF) : '—'}°F), and only +${postFreezeSnowIn}" snow fell after — icy surface likely.`,
+  };
+}
+
+/**
+ * Evaluate freezing level relative to resort/trailhead base elevation for Option B gauges.
+ */
+export function describeFreezeVsTerrain(freezingLevelFt, baseElevFt, unitSystem = 'imperial') {
+  if (freezingLevelFt == null || Number.isNaN(Number(freezingLevelFt))) {
+    return {
+      color: 'var(--muted)',
+      tier: 'unknown',
+      title: '32°F Freeze —',
+      note: 'Forecast pending',
+    };
+  }
+  const frz = Math.round(Number(freezingLevelFt));
+  const deltaFt = frz - Math.round(Number(baseElevFt) || 3000);
+  const fmtSigned = (dFt) => {
+    const sign = dFt >= 0 ? '+' : '-';
+    const absVal = Math.abs(dFt);
+    if (unitSystem === 'metric') return `${sign}${Math.round(absVal * 0.3048).toLocaleString()} m`;
+    return `${sign}${absVal.toLocaleString()} ft`;
+  };
+  const frzShort =
+    unitSystem === 'metric'
+      ? `0°C @ ${Math.round(frz * 0.3048).toLocaleString()} m`
+      : `32°F @ ${(frz / 1000).toFixed(1)}k ft`;
+
+  if (deltaFt <= -300) {
+    return {
+      color: 'var(--green)',
+      tier: 'cold',
+      title: frzShort,
+      note: `All Snow (${fmtSigned(deltaFt)})`,
+    };
+  }
+  if (deltaFt <= 350) {
+    return {
+      color: 'var(--yellow)',
+      tier: 'mix',
+      title: frzShort,
+      note: `Mix near Base (${fmtSigned(deltaFt)})`,
+    };
+  }
+  return {
+    color: 'var(--red)',
+    tier: 'rain',
+    title: frzShort,
+    note: `Above Base (${fmtSigned(deltaFt)})`,
+  };
+}
