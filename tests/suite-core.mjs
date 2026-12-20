@@ -28,6 +28,7 @@ import {
   parseStevensBlogPosts,
   parseKongsbergersGrooming,
 } from '../functions/api/resorts.js';
+import { sanitizeRedditCachePayload } from '../functions/api/intel/reddit-cache.js';
 import { parseWsdotPassReports, parseWsdotCamsAndWeather } from '../functions/api/drive.js';
 import { parseOpenMeteoForecast } from '../functions/api/forecast.js';
 import { isAllowedCamUrl } from '../functions/api/cam-proxy.js';
@@ -466,10 +467,11 @@ export const TEST_CASES = [
       assertEqual(r1.ok, true, 'first trigger allowed');
       // Upload clears pending and records run
       await saveUploadedBriefing(env, check.briefing, t0 + 60_000);
-      // Immediate second trigger blocked by 2h cooldown
+      // Immediate second trigger blocked by 2h cooldown and increments rateLimitedCount
       const r2 = await recordTriggerRequest(env, t0 + 10 * 60_000);
       assertEqual(r2.ok, false, 'within 2h cooldown must be rejected');
       assertEqual(r2.code, 'cooldown');
+      assertEqual(r2.summary.rateLimitedCount, 1, 'rateLimitedCount increments immediately in response');
       // Trigger after 2h + 1m succeeds
       const r3 = await recordTriggerRequest(env, t0 + COOLDOWN_MS + 120_000);
       assertEqual(r3.ok, true, 'after 2h cooldown must succeed');
@@ -490,6 +492,26 @@ export const TEST_CASES = [
       // Kill switch blocks triggers immediately
       const paused = await recordTriggerRequest({ INTEL_KV: kv, INTEL_TRIGGER_ENABLED: 'false' }, now + 99999999);
       assertEqual(paused.code, 'disabled');
+    },
+  },
+  {
+    name: 'reddit-cache sanitizer enforces subreddit allowlist and drops spoofed URLs',
+    async fn() {
+      const res = sanitizeRedditCachePayload({
+        via: 'arctic-shift',
+        stevenspass: [
+          { title: '<b>Lot A</b> full at 8:30', snippet: 'Park at Yodelin', createdUtc: 1797527121, url: 'https://www.reddit.com/r/stevenspass/comments/abc/lot_a/' },
+          { title: 'Spoofed blog', snippet: 'Fake', createdUtc: 1797527121, url: 'https://blog.stevenspass.com/fake/' },
+          { title: 'Wrong sub', snippet: 'Cross', createdUtc: 1797527121, url: 'https://www.reddit.com/r/skiing/comments/xyz/' },
+        ],
+        SummitAtSnoqualmie: [
+          { title: 'Opening Day', snippet: 'Thin cover on West', createdUtc: 1797403520, url: 'https://www.reddit.com/r/SummitAtSnoqualmie/comments/def/opening/' },
+        ],
+      });
+      assertEqual(res.ok, true);
+      assertEqual(res.cache.stevenspass.length, 1, 'only valid r/stevenspass URL kept');
+      assertEqual(res.cache.stevenspass[0].title, 'Lot A full at 8:30', 'strips HTML');
+      assertEqual(res.cache.SummitAtSnoqualmie.length, 1, 'valid r/SummitAtSnoqualmie URL kept');
     },
   },
 ];

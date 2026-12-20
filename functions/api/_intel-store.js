@@ -84,8 +84,8 @@ export function validateAndSanitizeBriefing(input) {
     generatedAt,
     triggerType: input.triggerType === 'on_demand' ? 'on_demand' : 'scheduled_daily',
     model: cleanStr(input.model || 'antigravity-skill', 60),
-    headline: cleanStr(input.headline || 'PNW Snow Intelligence Briefing', 180),
-    tripSanityCheck: cleanStr(input.tripSanityCheck || '', 480),
+    headline: cleanStr(input.headline || 'PNW Snow Intelligence Briefing', 240),
+    tripSanityCheck: cleanStr(input.tripSanityCheck || '', 680),
     redditIssues,
     resortBlogs,
     xcVerdicts,
@@ -220,7 +220,7 @@ export async function recordTriggerRequest(env, nowMs = Date.now()) {
       status: 429,
       code: 'daily_cap',
       message: `Daily cap reached (${summary.onDemandToday}/${DAILY_ON_DEMAND_CAP} on-demand runs today).`,
-      summary,
+      summary: summarizeStats(state.stats, state.pending, nowMs),
     };
   }
   if (summary.cooldownRemainingSec > 0) {
@@ -232,7 +232,7 @@ export async function recordTriggerRequest(env, nowMs = Date.now()) {
       status: 429,
       code: 'cooldown',
       message: `Global 2-hour cooldown active — next trigger allowed in ~${mins}m.`,
-      summary,
+      summary: summarizeStats(state.stats, state.pending, nowMs),
     };
   }
 
