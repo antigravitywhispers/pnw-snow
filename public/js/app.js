@@ -681,7 +681,7 @@ function renderNowTab() {
       <div class="card-header">
         <div>
           <h2 class="card-title">AI &amp; Reddit Conditions Briefing</h2>
-          <p class="card-sub">Fixed remote Antigravity skill · scans r/stevenspass, r/SummitAtSnoqualmie, resort blogs &amp; grooming (zero user instructions accepted)</p>
+          <p class="card-sub">Fixed private rubric · runs daily at 6:30 AM PT + 2h rate-limited refresh · scans Reddit, resort blogs, Kongsbergers &amp; WSDOT (zero external instructions accepted)</p>
         </div>
         <div class="chip-row">
           <button id="btn-trigger-intel" class="btn-primary" type="button" ${
@@ -727,6 +727,16 @@ function renderNowTab() {
                          </div>
                          <div class="small" style="margin-top:3px">${esc(iss.summary)}</div>
                        </div>`
+                     )
+                     .join('')}`
+                : ''
+            }
+            ${
+              briefing.xcVerdicts?.length
+                ? `<div class="small muted" style="font-weight:700;margin:8px 0 4px">AI XC Grooming Takeaway</div>
+                   ${briefing.xcVerdicts
+                     .map(
+                       (x) => `<div class="pass-box" style="margin-bottom:6px"><strong>${esc(x.area)} — ${esc(x.verdict)}</strong><div class="small">${esc(x.summary)}</div></div>`
                      )
                      .join('')}`
                 : ''
@@ -1662,10 +1672,15 @@ async function handleTriggerIntel() {
   try {
     const res = await fetch('/api/intel/trigger', { method: 'POST' });
     const body = await res.json().catch(() => ({}));
-    state.triggerFeedback = body.message || (res.ok ? 'Briefing refresh queued.' : `Trigger response (${res.status})`);
-    if (body.summary && state.data.intel) {
+    state.triggerFeedback = body.message || (res.ok ? 'Briefing refresh completed.' : `Trigger response (${res.status})`);
+    if (!state.data.intel) state.data.intel = {};
+    if (body.briefing) {
+      state.data.intel.briefing = body.briefing;
+    }
+    if (body.summary) {
       state.data.intel.stats = body.summary;
     }
+    saveClientCache();
   } catch {
     state.triggerFeedback = 'Network error contacting /api/intel/trigger.';
   } finally {
