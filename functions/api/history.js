@@ -198,7 +198,7 @@ export async function onRequestGet({ request, waitUntil }) {
       );
 
       const [snotelRes, ...pastRes] = await Promise.allSettled([
-        fetchWithTimeout(snotelUrl, {}, 12000),
+        fetchWithTimeout(snotelUrl, {}, 16000),
         ...pastUrls.map((u) => fetchWithTimeout(u, {}, 12000)),
       ]);
 
@@ -229,6 +229,7 @@ export async function onRequestGet({ request, waitUntil }) {
         }
       }
 
+      const cacheSec = snotel.length ? 300 : 30;
       return jsonResponse(
         {
           fetchedAtIso: new Date().toISOString(),
@@ -236,7 +237,7 @@ export async function onRequestGet({ request, waitUntil }) {
           weatherHistory,
           errors,
         },
-        { cacheSeconds: 300 }
+        { cacheSeconds: cacheSec, headers: snotel.length ? {} : { 'x-cache-ttl': '30' } }
       );
     }
   );

@@ -944,13 +944,30 @@ function renderHistoryTab() {
   if (!root) return;
 
   const history = state.data.history;
-  if (!history || !history.snotel?.length) {
+  const fallbackWxStations = [
+    { id: '791:WA:SNTL', spotId: 'stevens', name: 'Stevens Pass (Open-Meteo Past)', shortName: 'Stevens Pass', elevFt: 3940, color: '#0284c7' },
+    { id: '672:WA:SNTL', spotId: 'snoqualmie', name: 'Snoqualmie Pass (Open-Meteo Past)', shortName: 'Snoqualmie', elevFt: 4010, color: '#7c3aed' },
+    { id: '788:WA:SNTL', spotId: 'cabin_creek', name: 'Stampede / XC (Open-Meteo Past)', shortName: 'Stampede (XC)', elevFt: 3850, color: '#059669' },
+  ];
+  const baseStations = history?.snotel?.length
+    ? history.snotel
+    : history?.weatherHistory && Object.keys(history.weatherHistory).length
+      ? fallbackWxStations
+          .filter((m) => history.weatherHistory[m.spotId]?.points?.length)
+          .map((m) => ({
+            ...m,
+            latest: history.weatherHistory[m.spotId].latest || null,
+            points: history.weatherHistory[m.spotId].points || [],
+          }))
+      : [];
+
+  if (!baseStations.length) {
     root.innerHTML = '<div class="card"><div class="empty-note">Historical SNOTEL &amp; weather data unavailable.</div></div>';
     return;
   }
 
   // Merge SNOTEL depth/temp with Open-Meteo past hourly snow/rain/wind per station
-  const mergedSeries = history.snotel.map((st) => {
+  const mergedSeries = baseStations.map((st) => {
     const wx = history.weatherHistory?.[st.spotId] || null;
     const wxPoints = wx?.points || [];
     const combinedPoints = st.points.map((pt) => {

@@ -225,21 +225,37 @@ def main():
 
         for tab in ["now", "cams", "history", "plan", "drive"]:
             js("document.querySelector(`.desktop-nav [data-tab='${arguments[0]}']`)?.click();", [tab])
-            time.sleep(1.2 if tab in ("now", "cams") else 0.7)
-            info = js("return {sw:document.documentElement.scrollWidth,iw:window.innerWidth,tl:document.querySelector('.tab-panel.active')?.innerText?.length||0,e:window.__errors};")
+            deadline = time.time() + 6.0
+            info = None
+            while time.time() < deadline:
+                time.sleep(0.8)
+                info = js("return {sw:document.documentElement.scrollWidth,iw:window.innerWidth,tl:document.querySelector('.tab-panel.active')?.innerText?.length||0,e:window.__errors};")
+                if info["tl"] > 150:
+                    break
             assert info["sw"] <= info["iw"] + 2 and info["tl"] > 150 and len(info["e"]) == 0, f"Live {tab} failed: {info}"
             shot(f"live_desktop_{tab}")
             print(f"  [PASS] Live Desktop [{tab}] ({info['sw']}/{info['iw']}, 0 errors)")
 
-        # Scroll to AI & Reddit Conditions Briefing card on Now tab and capture live proof
+        # Scroll to AI & Reddit Conditions Briefing card on Now tab and capture single-model switcher + Compare(5) views
         js("""
           document.querySelector('.desktop-nav [data-tab="now"]')?.click();
-          const card = Array.from(document.querySelectorAll('#tab-now .card')).find((c) => /AI & Reddit/.test(c.textContent || ''));
+          const card = document.getElementById('intel-card') || Array.from(document.querySelectorAll('#tab-now .card')).find((c) => /AI & Reddit/.test(c.textContent || ''));
           if (card) { card.scrollIntoView({ behavior: 'instant', block: 'start' }); window.scrollBy(0, -16); }
         """)
         time.sleep(0.5)
         shot("live_desktop_ai_briefing")
-        print("  [PASS] Live Desktop [AI & Reddit briefing card]")
+        print("  [PASS] Live Desktop [AI & Reddit switcher card]")
+
+        has_compare = js("const btn = document.getElementById('btn-toggle-intel-compare'); if (btn) { btn.click(); return true; } return false;")
+        if has_compare:
+            time.sleep(0.5)
+            js("const card = document.getElementById('intel-card'); if (card) { card.scrollIntoView({ behavior: 'instant', block: 'start' }); window.scrollBy(0, -16); }")
+            time.sleep(0.3)
+            cmp_info = js("return {sw:document.documentElement.scrollWidth,iw:window.innerWidth,cards:document.querySelectorAll('.intel-compare-card').length,e:window.__errors};")
+            assert cmp_info["sw"] <= cmp_info["iw"] + 2 and cmp_info["cards"] >= 2 and len(cmp_info["e"]) == 0, f"Compare grid failed: {cmp_info}"
+            shot("live_desktop_ai_compare")
+            print(f"  [PASS] Live Desktop [AI Compare grid: {cmp_info['cards']} models, 0 overflow]")
+            js("document.getElementById('btn-toggle-intel-compare')?.click();")
 
         js("window.scrollTo(0, 0); document.getElementById('theme-toggle')?.click();")
         time.sleep(0.5)
@@ -250,6 +266,17 @@ def main():
         assert mob["sw"] <= mob["iw"] + 2 and len(mob["e"]) == 0, f"Live mobile failed: {mob}"
         shot("live_mobile_now_dusk")
         print(f"  [PASS] Live Mobile [now dusk] ({mob['sw']}/{mob['iw']}, 0 errors)")
+
+        # Also check AI switcher + compare on mobile Dusk (390x844)
+        js("""
+          const card = document.getElementById('intel-card');
+          if (card) { card.scrollIntoView({ behavior: 'instant', block: 'start' }); window.scrollBy(0, -12); }
+        """)
+        time.sleep(0.4)
+        mob_ai = js("return {sw:document.documentElement.scrollWidth,iw:window.innerWidth,e:window.__errors};")
+        assert mob_ai["sw"] <= mob_ai["iw"] + 2 and len(mob_ai["e"]) == 0, f"Live mobile AI failed: {mob_ai}"
+        shot("live_mobile_ai_switcher_dusk")
+        print(f"  [PASS] Live Mobile [AI switcher dusk] ({mob_ai['sw']}/{mob_ai['iw']}, 0 errors)")
     finally:
         if client:
             client.close()

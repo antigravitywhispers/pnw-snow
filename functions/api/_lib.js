@@ -34,11 +34,15 @@ export async function withEdgeCache(request, waitUntil, cacheKeyUrl, ttlSeconds,
 
   const response = await producer();
   if (edgeCache && ttlSeconds > 0 && response && response.ok) {
-    const toStore = response.clone();
-    toStore.headers.set('cache-control', `public, max-age=${ttlSeconds}, s-maxage=${ttlSeconds}`);
-    const putPromise = edgeCache.put(cacheKey, toStore).catch(() => {});
-    if (typeof waitUntil === 'function') waitUntil(putPromise);
-    else await putPromise;
+    const overrideTtl = Number(response.headers.get('x-cache-ttl'));
+    const effectiveTtl = Number.isFinite(overrideTtl) && overrideTtl >= 0 ? overrideTtl : ttlSeconds;
+    if (effectiveTtl > 0) {
+      const toStore = response.clone();
+      toStore.headers.set('cache-control', `public, max-age=${effectiveTtl}, s-maxage=${effectiveTtl}`);
+      const putPromise = edgeCache.put(cacheKey, toStore).catch(() => {});
+      if (typeof waitUntil === 'function') waitUntil(putPromise);
+      else await putPromise;
+    }
   }
   if (response) {
     const out = new Response(response.body, response);
