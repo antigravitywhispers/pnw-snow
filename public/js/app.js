@@ -150,6 +150,7 @@ function getCamsForSubTab(subTab) {
     const resortSnaps = all.filter((c) => c.spotId === 'stevens' && c.streamOffline);
     const liveWsdot = all.filter((c) => c.spotId === 'stevens' && c.kind === 'image' && !c.streamOffline);
     if (resortSnaps.length && liveWsdot.length) return [resortSnaps[0], liveWsdot[0]];
+    if (resortSnaps.length && !state.data.drive && state.refreshingLive) return [resortSnaps[0]];
     return all.filter((c) => c.spotId === 'stevens').slice(0, 2);
   }
   if (subTab === 'snoqualmie') {
@@ -325,7 +326,7 @@ function updateCamElementsInPlace(camId) {
   const entry = camImageCache.get(camId);
   if (!entry) return;
   const now = Date.now();
-  const upstreamStale = entry.upstreamLastModMs ? now - entry.upstreamLastModMs > 20 * 60_000 : false;
+  const upstreamStale = entry.upstreamLastModMs ? now - entry.upstreamLastModMs > 45 * 60_000 : false;
   const stale = entry.streamOffline || upstreamStale || (entry.fetchedAtMs ? now - entry.fetchedAtMs > CAM_STALE_MS : false);
   const label = entry.fetchedAtMs
     ? entry.streamOffline
@@ -334,7 +335,7 @@ function updateCamElementsInPlace(camId) {
         : `Stream offline · Last snapshot`
       : entry.fromCache && entry.loading
         ? `Cached ${fmtAgeText(entry.fetchedAtMs, now)} · Updating…`
-        : upstreamStale
+        : entry.upstreamLastModMs && now - entry.upstreamLastModMs > 15 * 60_000
           ? `Cam ${fmtClock(entry.upstreamLastModMs)} (${fmtAgeText(entry.upstreamLastModMs, now)})`
           : entry.fromCache
             ? `Cached ${fmtClock(entry.fetchedAtMs)} (${fmtAgeText(entry.fetchedAtMs, now)})`
