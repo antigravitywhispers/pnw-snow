@@ -12,8 +12,14 @@ const MODELS = ['gfs_hrrr', 'ecmwf_ifs', 'gfs_global', 'gem_hrdps_continental'];
 
 export function parseOpenMeteoForecast(raw, spotId) {
   const hourly = raw?.hourly || {};
+  const units = raw?.hourly_units || {};
   const times = hourly.time || [];
   const meta = SPOT_COORDS[spotId] || SPOT_COORDS.stevens;
+
+  const toFreezeFt = (val, unitStr) => {
+    if (val == null || Number.isNaN(Number(val))) return null;
+    return String(unitStr || '').toLowerCase() === 'ft' ? Math.round(Number(val)) : mToFt(val);
+  };
 
   const hours = [];
   const byDay = new Map();
@@ -36,8 +42,9 @@ export function parseOpenMeteoForecast(raw, spotId) {
       const rain = hourly[`rain_${model}`]?.[i] ?? null;
       const precip = hourly[`precipitation_${model}`]?.[i] ?? null;
       const temp = hourly[`temperature_2m_${model}`]?.[i] ?? null;
-      const freezeM = hourly[`freezing_level_height_${model}`]?.[i] ?? null;
-      const freezeFt = freezeM != null ? mToFt(freezeM) : null;
+      const freezeRaw = hourly[`freezing_level_height_${model}`]?.[i] ?? null;
+      const freezeUnit = units[`freezing_level_height_${model}`] || units.freezing_level_height || 'm';
+      const freezeFt = toFreezeFt(freezeRaw, freezeUnit);
       const wind = hourly[`wind_speed_10m_${model}`]?.[i] ?? null;
       const gust = hourly[`wind_gusts_10m_${model}`]?.[i] ?? null;
 

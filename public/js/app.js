@@ -229,7 +229,8 @@ function buildSpotSnapshot(spot) {
   const snotel = (history?.snotel || []).find((s) => s.id === spot.snotelId) || null;
   const wxHist = history?.weatherHistory?.[spot.id] || history?.weatherHistory?.[spot.corridor === 'US-2' ? 'stevens' : 'cabin_creek'] || null;
 
-  const currentHour = fc?.hours?.[0] || null;
+  const futureHours = (fc?.hours || []).filter((h) => Date.parse(h.timeIso) >= state.nowMs - 3600_000);
+  const currentHour = futureHours[0] || fc?.hours?.[0] || null;
   const resort = spot.type === 'resort' ? resorts[spot.id] : null;
   const snow24In = resort?.snow24In ?? wxHist?.roll24h?.snowIn ?? 0;
   const rain24In = wxHist?.roll24h?.rainIn ?? 0;
@@ -275,7 +276,9 @@ function buildSpotSnapshot(spot) {
     spot.corridor === 'US-2' ? state.data.resorts?.alerts?.stevens : state.data.resorts?.alerts?.snoqualmie
   );
 
-  const next12hSnow = (fc?.hours || []).slice(0, 12).reduce((acc, h) => acc + (Number(h.snowfallIn) || 0), 0);
+  const next12hSnow = (futureHours.length ? futureHours : fc?.hours || [])
+    .slice(0, 12)
+    .reduce((acc, h) => acc + (Number(h.snowfallIn) || 0), 0);
 
   return {
     ...spot,
@@ -1191,8 +1194,10 @@ function renderDriveTab() {
     dest.corridor === 'US-2' ? /US\s*2|I-?405|SR\s*522/i.test(a.road) : /I-?90|I-?405|SR\s*520/i.test(a.road)
   );
 
-  const stevensStatus = evaluateDriveStatus(drive.passes?.stevens, drive.roadAlerts, state.data.resorts?.alerts?.stevens);
-  const snoqStatus = evaluateDriveStatus(drive.passes?.snoqualmie, drive.roadAlerts, state.data.resorts?.alerts?.snoqualmie);
+  const stevensAlerts = (drive.roadAlerts || []).filter((a) => /^US\s*2$/i.test(a.road));
+  const snoqAlerts = (drive.roadAlerts || []).filter((a) => /^I-?90$/i.test(a.road));
+  const stevensStatus = evaluateDriveStatus(drive.passes?.stevens, stevensAlerts, state.data.resorts?.alerts?.stevens);
+  const snoqStatus = evaluateDriveStatus(drive.passes?.snoqualmie, snoqAlerts, state.data.resorts?.alerts?.snoqualmie);
 
   const todayKey = toPacificDateKey(state.nowMs);
   const dow = getPacificParts(state.nowMs).dow;

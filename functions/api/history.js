@@ -118,6 +118,8 @@ export function parseSnotelHistory(rawList = []) {
 
 export function parseOpenMeteoPast(raw, meta) {
   const hourly = raw?.hourly || {};
+  const units = raw?.hourly_units || {};
+  const freezeIsFt = String(units.freezing_level_height || '').toLowerCase() === 'ft';
   const times = hourly.time || [];
   const points = [];
   for (let i = 0; i < times.length; i++) {
@@ -128,7 +130,8 @@ export function parseOpenMeteoPast(raw, meta) {
     const temp = round1(hourly.temperature_2m?.[i]);
     const wind = round1(hourly.wind_speed_10m?.[i]);
     const gust = round1(hourly.wind_gusts_10m?.[i]);
-    const freezeFt = hourly.freezing_level_height?.[i] != null ? mToFt(hourly.freezing_level_height[i]) : null;
+    const freezeRaw = hourly.freezing_level_height?.[i];
+    const freezeFt = freezeRaw != null ? (freezeIsFt ? Math.round(Number(freezeRaw)) : mToFt(freezeRaw)) : null;
     points.push({
       timeIso,
       ts: Date.parse(timeIso),

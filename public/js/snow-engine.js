@@ -820,7 +820,15 @@ export function evaluateDriveStatus(passReport = {}, roadAlerts = [], weatherAle
 
   const hasClosure =
     /\b(pass closed|road closed|closed to all traffic|avalanche control closure)\b/.test(messages) ||
-    (roadAlerts || []).some((a) => a.roadClosedFlag === 1 || /\bclosed\b/i.test(a.headline || ''));
+    (roadAlerts || []).some((a) => {
+      const h = String(a.headline || '');
+      const isRampOnly = /\b(off-?ramp|on-?ramp|turn lane|shoulder)\b/i.test(h);
+      if (isRampOnly && a.roadClosedFlag !== 1) return false;
+      return (
+        a.roadClosedFlag === 1 ||
+        /\b(pass closed|all lanes closed|both directions closed|roadway closed|highway closed)\b/i.test(h)
+      );
+    });
 
   const chainsAllIncludingAwd =
     /chains required on all vehicles/.test(messages) && !/except all[- ]?wheel drive|except awd|except 4wd/.test(messages);

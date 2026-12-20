@@ -554,14 +554,14 @@ export function renderHistoryCharts(seriesList = [], opts = {}) {
  */
 export function renderDriveRouteMap(routes = {}, selectedDestId = 'stevens') {
   const W = 640;
-  const H = 250;
+  const H = 272;
   const minLon = -122.32;
   const maxLon = -120.96;
   const minLat = 47.18;
   const maxLat = 47.92;
   const proj = (lon, lat) => [
     36 + ((lon - minLon) / (maxLon - minLon)) * (W - 72),
-    22 + ((maxLat - lat) / (maxLat - minLat)) * (H - 44),
+    22 + ((maxLat - lat) / (maxLat - minLat)) * (H - 52),
   ];
 
   const [kx, ky] = proj(ORIGIN_KIRKLAND.lon, ORIGIN_KIRKLAND.lat);
@@ -630,7 +630,7 @@ export function renderDriveRouteMap(routes = {}, selectedDestId = 'stevens') {
     }
     for (const n of pinNodes) {
       n.lx = Math.max(n.w / 2 + 8, Math.min(W - n.w / 2 - 8, n.lx));
-      n.ly = Math.max(16, Math.min(H - 16, n.ly));
+      n.ly = Math.max(18, Math.min(H - 20, n.ly));
     }
   }
 

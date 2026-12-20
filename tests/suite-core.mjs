@@ -25,6 +25,7 @@ import {
   parseKongsbergersGrooming,
 } from '../functions/api/resorts.js';
 import { parseWsdotPassReports, parseWsdotCamsAndWeather } from '../functions/api/drive.js';
+import { parseOpenMeteoForecast } from '../functions/api/forecast.js';
 import { isAllowedCamUrl } from '../functions/api/cam-proxy.js';
 import {
   validateAndSanitizeBriefing,
@@ -213,6 +214,14 @@ export const TEST_CASES = [
         []
       );
       assertEqual(closed.level, 'red', 'pass closed triggers red');
+
+      // Overnight exit ramp construction must NOT trigger false Pass Closed red badge
+      const rampOnly = evaluateDriveStatus(
+        { eastbound: 'Traction Tires Advised.', roadCondition: 'Bare and wet.' },
+        [{ road: 'I-90', roadClosedFlag: 0, headline: 'The eastbound I-90 off-ramp to Factoria Blvd will be closed overnight.' }],
+        []
+      );
+      assertEqual(rampOnly.level, 'green', 'off-ramp construction notice should not flag pass closed');
     },
   },
   {
@@ -373,6 +382,34 @@ export const TEST_CASES = [
       assertEqual(isAllowedCamUrl('https://images.wsdot.wa.gov/sc/090VC05200.jpg'), true);
       assertEqual(isAllowedCamUrl('https://evil.example.com/ssrf.jpg'), false);
       assertEqual(isAllowedCamUrl('http://images.wsdot.wa.gov/insecure.jpg'), false);
+
+      // Verify Open-Meteo freezing_level_height does not double-convert ft -> ft
+      const fcFt = parseOpenMeteoForecast({
+        hourly_units: { freezing_level_height_gfs_hrrr: 'ft' },
+        hourly: {
+          time: ['2026-12-19T12:00'],
+          snowfall_gfs_hrrr: [0.5],
+          rain_gfs_hrrr: [0],
+          temperature_2m_gfs_hrrr: [28],
+          freezing_level_height_gfs_hrrr: [3248],
+          wind_speed_10m_gfs_hrrr: [12],
+          wind_gusts_10m_gfs_hrrr: [22],
+        },
+      }, 'stevens');
+      assertEqual(fcFt.hours[0].freezingLevelFt, 3248, 'freezing level already in ft must not multiply by 3.28');
+      const fcM = parseOpenMeteoForecast({
+        hourly_units: { freezing_level_height_gfs_hrrr: 'm' },
+        hourly: {
+          time: ['2026-12-19T12:00'],
+          snowfall_gfs_hrrr: [0.5],
+          rain_gfs_hrrr: [0],
+          temperature_2m_gfs_hrrr: [28],
+          freezing_level_height_gfs_hrrr: [1000],
+          wind_speed_10m_gfs_hrrr: [12],
+          wind_gusts_10m_gfs_hrrr: [22],
+        },
+      }, 'stevens');
+      assertEqual(fcM.hours[0].freezingLevelFt, 3281, 'freezing level in m converts to ft');
     },
   },
   {
