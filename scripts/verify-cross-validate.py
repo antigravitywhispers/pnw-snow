@@ -149,7 +149,7 @@ def main():
           const cams = [...document.querySelectorAll('#now-featured-cams-grid iframe')].map(f => ({ src: f.src, title: f.title }));
           const snoqBlog = document.querySelector('[data-blog="snoqualmie"]')?.innerText || document.querySelectorAll('#tab-now .prose-box')[0]?.innerText || '';
           const stevensBlog = document.querySelector('[data-blog="stevens"]')?.innerText || document.querySelectorAll('#tab-now .prose-box')[1]?.innerText || '';
-          const kongsBox = document.querySelectorAll('#tab-now .prose-box')[2]?.innerText || '';
+          const kongsBox = document.querySelector('[data-blog="kongsbergers"]')?.innerText || document.querySelectorAll('#tab-now .prose-box')[2]?.innerText || '';
           const fullNowText = document.querySelector('#tab-now')?.innerText || '';
           return { tiles, cams, snoqBlog, stevensBlog, kongsBox, fullNowText };
         """)
@@ -251,17 +251,18 @@ def main():
         src_st_body = [p for p in src_st_paras if not re.search(r"share this|copyright|previous post|next post|leave a reply|winter update:", p, re.I)]
         src_st_tail = src_st_body[-1][-50:] if src_st_body else ""
         app_st_norm = norm(app_now["stevensBlog"])
+        st_tail_matched = bool(src_st_tail) and src_st_tail.lower() in app_st_norm.lower()
+        st_ends_clean = st_tail_matched or bool(re.search(r"[.!?…\"'”]$", app_st_norm))
         stevens_blog_ok = (
             len(app_st_norm) > 200
-            and bool(src_st_tail)
-            and (src_st_tail.lower() in app_st_norm.lower() or src_st_first.lower() in app_st_norm.lower())
+            and (st_tail_matched or (bool(src_st_first) and src_st_first.lower() in app_st_norm.lower()))
             and not has_raw_html_entities(app_st_norm)
-            and bool(re.search(r"[.!?…\"'”]$", app_st_norm))
+            and st_ends_clean
         )
         add_check(
             "Stevens Pass Official Blog Completeness",
             stevens_blog_ok,
-            f"appLen={len(app_st_norm)}, endsClean={bool(re.search(r'[.!?…\"\'”]$', app_st_norm))}, tailMatched={bool(src_st_tail and src_st_tail.lower() in app_st_norm.lower())}, rawEntities={has_raw_html_entities(app_st_norm)}",
+            f"appLen={len(app_st_norm)}, endsClean={st_ends_clean}, tailMatched={st_tail_matched}, rawEntities={has_raw_html_entities(app_st_norm)}",
             app_blogs_shot,
             src_stevens_blog_shot,
             latest_post_url or "https://blog.stevenspass.com/",

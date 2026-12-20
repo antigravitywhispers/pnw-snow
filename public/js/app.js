@@ -646,7 +646,7 @@ function renderNowTab() {
         ${
           grooming?.reports?.[0]
             ? `<div class="small muted" style="margin-bottom:5px"><strong>Latest Kongsbergers Note:</strong> ${esc(grooming.reports[0].timestampLabel)}</div>
-               <div class="prose-box" style="margin-bottom:10px">${esc(grooming.reports[0].text)}</div>`
+               <div class="prose-box" data-blog="kongsbergers" style="margin-bottom:10px">${esc(grooming.reports[0].text)}</div>`
             : '<div class="empty-note" style="margin-bottom:10px">Kongsbergers grooming report unavailable.</div>'
         }
         ${
