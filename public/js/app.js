@@ -136,6 +136,9 @@ function getAllCams() {
 }
 
 function getFeaturedCams() {
+  // Wait for /api/resorts before mounting featured cams so we don't briefly fetch throwaway WSDOT stills
+  // while the real Snoqualmie CamStreamer + Stevens Brownrice streams arrive ~100ms later.
+  if (!state.data.resorts && state.refreshingLive) return [];
   const all = getAllCams();
   const snoq =
     all.find((c) => c.spotId === 'snoqualmie' && c.featuredGroup === 'snoqualmie') ||
