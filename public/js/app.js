@@ -18,6 +18,7 @@ import {
   cacheBustUrl,
   classifyPrecipHour,
   readValidClientCache,
+  readValidAlertsCache,
   CLIENT_CACHE_VERSION,
   fmtSnow,
   fmtDepth,
@@ -40,6 +41,7 @@ const CAM_IMAGE_CACHE_TTL_MS = 60 * 60 * 1000; // Up to 1 hour instant cached fr
 const CAM_IMAGE_CACHE_NAME = 'pnw-snow-cams-v1';
 const CAM_AUTO_REFRESH_MS = 2 * 60 * 1000;
 const CACHE_STORAGE_KEY = 'pnw_snow_cache_v1';
+const ALERTS_STORAGE_KEY = 'pnw_snow_alerts_v1';
 
 const urlParams = new URLSearchParams(window.location.search);
 const isDemo = urlParams.get('demo') === '1';
@@ -57,15 +59,15 @@ const state = {
   unitSystem: localStorage.getItem('pnw_snow_unit') || 'imperial',
   theme: localStorage.getItem('pnw_snow_theme') || 'light',
   demoScenario: urlParams.get('scenario') || 'powder_weekend',
-  selectedSpotId: 'stevens',
-  nowSubTab: 'stevens', // 'stevens' | 'snoqualmie' | 'xc'
-  forecastSpotId: 'stevens',
-  driveDestId: 'stevens',
+  selectedSpotId: 'snoqualmie',
+  nowSubTab: 'snoqualmie', // 'snoqualmie' | 'stevens' | 'xc'
+  forecastSpotId: 'snoqualmie',
+  driveDestId: 'snoqualmie',
   camFilter: 'all',
   camAutoRefresh: true,
-  historyLookbackHours: 48,
+  historyLookbackHours: 168,
   historyFocusStationId: null,
-  visibleHistoryStations: new Set(['791:WA:SNTL', '672:WA:SNTL', '788:WA:SNTL']),
+  visibleHistoryStations: new Set(['672:WA:SNTL', '791:WA:SNTL', '788:WA:SNTL']),
   selectedHistoryTs: null,
   visibleModels: new Set(FORECAST_MODELS.map((m) => m.id)),
   showForecastGhostModels: false,
@@ -83,6 +85,7 @@ const state = {
   refreshingLive: false,
   data: {
     resorts: null,
+    alerts: null,
     forecastAll: null,
     history: null,
     drive: null,
@@ -128,12 +131,20 @@ function fmtShortDateTime(iso) {
 }
 
 function fmtAgeText(ms, nowMs = Date.now()) {
-  if (!ms) return 'loading…';
+  if (!ms || Number.isNaN(ms)) return 'loading…';
   const diffSec = Math.max(0, Math.round((nowMs - ms) / 1000));
   if (diffSec < 60) return `${diffSec}s ago`;
   const mins = Math.floor(diffSec / 60);
   if (mins < 60) return `${mins}m ago`;
-  return `${Math.floor(mins / 60)}h ${mins % 60}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return mins % 60 ? `${hrs}h ${mins % 60}m ago` : `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  const remH = hrs % 24;
+  return remH ? `${days}d ${remH}h ago` : `${days}d ago`;
+}
+
+function getActiveAlertsMap() {
+  return state.data.alerts?.alerts || state.data.resorts?.alerts || { snoqualmie: [], stevens: [] };
 }
 
 function getAllCams() {
@@ -432,12 +443,13 @@ function buildSpotSnapshot(spot) {
 
   const pass = evaluatePassAccess(spot.id, state.nowMs);
   const closure = spot.type === 'resort' ? evaluateClosureAlert(resort) : null;
+  const alertsMap = getActiveAlertsMap();
   const driveStatus = evaluateDriveStatus(
     passReport,
     (state.data.drive?.roadAlerts || []).filter((a) =>
       spot.corridor === 'US-2' ? /US\s*2/i.test(a.road) : /I-?90/i.test(a.road)
     ),
-    spot.corridor === 'US-2' ? state.data.resorts?.alerts?.stevens : state.data.resorts?.alerts?.snoqualmie
+    spot.corridor === 'US-2' ? alertsMap.stevens : alertsMap.snoqualmie
   );
 
   const next12hSnow = (futureHours.length ? futureHours : fc?.hours || [])
@@ -580,7 +592,7 @@ function renderLocationAiExcerpt(subTab, activeBriefing, activeModelLabel) {
     <div class="card-header" style="margin-bottom:6px">
       <div>
         <h3 class="card-title">AI Evaluation (${esc(subTab === 'stevens' ? 'Stevens Pass' : subTab === 'snoqualmie' ? 'Snoqualmie' : 'Cross Country')})</h3>
-        <p class="card-sub">From ${esc(activeModelLabel || activeBriefing.model)} · <a href="#intel-card">Full multi-model briefing ↓</a></p>
+        <p class="card-sub">From ${esc(activeModelLabel || activeBriefing.model)} · <a href="#intel-card">Full multi-model briefing ↑</a></p>
       </div>
     </div>
     ${itemsHtml}
@@ -601,14 +613,15 @@ function renderNowTab() {
   const crystalSnap = snapshots.find((s) => s.id === 'crystal_springs');
   const hyakSnap = snapshots.find((s) => s.id === 'hyak');
 
-  const subTab = ['stevens', 'snoqualmie', 'xc'].includes(state.nowSubTab) ? state.nowSubTab : 'stevens';
+  const subTab = ['snoqualmie', 'stevens', 'xc'].includes(state.nowSubTab) ? state.nowSubTab : 'snoqualmie';
   const activeSnap = subTab === 'stevens' ? stevensSnap : subTab === 'snoqualmie' ? snoqSnap : cabinSnap;
   const subTabCams = getCamsForSubTab(subTab);
   const freshness = formatFreshness(activeSnap.updatedIso, 90, state.nowMs);
   const nwacZone = state.data.resorts?.nwac?.[activeSnap.nwacZone] || null;
+  const alertsMap = getActiveAlertsMap();
   const activeAlerts = [
-    ...(state.data.resorts?.alerts?.stevens || []).map((a) => ({ ...a, tag: 'Stevens / US-2' })),
-    ...(state.data.resorts?.alerts?.snoqualmie || []).map((a) => ({ ...a, tag: 'Snoqualmie / I-90' })),
+    ...(alertsMap.snoqualmie || []).map((a) => ({ ...a, tag: 'Snoqualmie / I-90' })),
+    ...(alertsMap.stevens || []).map((a) => ({ ...a, tag: 'Stevens / US-2' })),
   ];
   const grooming = state.data.resorts?.grooming || null;
   const intel = state.data.intel || null;
@@ -650,10 +663,10 @@ function renderNowTab() {
   const nextStevensPeak = getNextBlackoutDate('stevens', state.nowMs);
   const nextSnoqPeak = getNextBlackoutDate('snoqualmie', state.nowMs);
 
-  // Build 3-location Option B visual At-a-Glance check (Vertical Snow-Stake Gauges + 32°F Freeze vs Terrain)
+  // Build 3-location Option B visual At-a-Glance check (Snoqualmie first)
   const glanceEntries = [
-    { key: 'stevens', title: 'Stevens Pass', snap: stevensSnap },
     { key: 'snoqualmie', title: 'Summit at Snoqualmie', snap: snoqSnap },
+    { key: 'stevens', title: 'Stevens Pass', snap: stevensSnap },
     { key: 'xc', title: 'Cabin / Crystal XC', snap: cabinSnap },
   ];
   const maxStakeBase = Math.max(
@@ -958,9 +971,11 @@ function renderNowTab() {
             </div>
             ${uniqueAlerts
               .slice(0, 2)
-              .map(
-                (a) => `<div class="small" style="margin-top:4px"><strong>${esc(a.event)}</strong> (${esc(a.tag)}): ${esc(a.headline)}</div>`
-              )
+              .map((a) => {
+                const aTs = Date.parse(a.sent || a.onset || '');
+                const ageTag = Number.isFinite(aTs) ? ` · ${fmtAgeText(aTs, state.nowMs)}` : '';
+                return `<div class="small" style="margin-top:4px"><strong>${esc(a.event)}</strong> (${esc(a.tag)}${esc(ageTag)}): ${esc(a.headline)}</div>`;
+              })
               .join('')}
           </div>`
         : ''
@@ -1018,45 +1033,7 @@ function renderNowTab() {
       </div>
     </div>
 
-    <!-- Cascades Corridor Map -->
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Cascades Conditions Map</h2>
-          <p class="card-sub">Tap any station pill to switch the location tab below</p>
-        </div>
-      </div>
-      ${renderCascadesMap(
-        snapshots.map((s) => ({
-          ...s,
-          snowBadge: fmtSnow(s.snow24In, state.unitSystem),
-          tier: s.pick.tier,
-        })),
-        activeSnap.id
-      )}
-    </div>
-
-    <!-- 3 Location Sub-Tabs (Stevens | Snoqualmie | Cross Country) -->
-    <div class="now-subtabs" role="tablist" aria-label="Location details">
-      <button type="button" class="now-subtab-btn ${subTab === 'stevens' ? 'active' : ''}" role="tab" aria-selected="${subTab === 'stevens'}" data-now-subtab="stevens">
-        <span>Stevens Pass</span>
-        <span class="now-subtab-sub">${esc(fmtSnow(stevensSnap.snow24In, state.unitSystem))} · ${esc(stevensSnap.pick.primary)}</span>
-      </button>
-      <button type="button" class="now-subtab-btn ${subTab === 'snoqualmie' ? 'active' : ''}" role="tab" aria-selected="${subTab === 'snoqualmie'}" data-now-subtab="snoqualmie">
-        <span>Snoqualmie</span>
-        <span class="now-subtab-sub">${esc(fmtSnow(snoqSnap.snow24In, state.unitSystem))} · ${esc(snoqSnap.pick.primary)}</span>
-      </button>
-      <button type="button" class="now-subtab-btn ${subTab === 'xc' ? 'active' : ''}" role="tab" aria-selected="${subTab === 'xc'}" data-now-subtab="xc">
-        <span>Cross Country</span>
-        <span class="now-subtab-sub">${esc(cabinSnap.xcGrooming?.verdict || 'I-90 Sno-Parks')}</span>
-      </button>
-    </div>
-
-    <div id="now-subtab-panel" role="tabpanel">
-      ${renderSubTabContent()}
-    </div>
-
-    <!-- AI / Reddit Intelligence Briefing Card -->
+    <!-- AI / Reddit Intelligence Briefing Card (placed immediately after Conditions At a Glance) -->
     <div class="card" id="intel-card">
       <div class="card-header">
         <div>
@@ -1071,8 +1048,8 @@ function renderNowTab() {
                 </button>`
               : ''
           }
-          <a class="btn-secondary" href="https://www.reddit.com/r/stevenspass/new/" target="_blank" rel="noopener noreferrer">r/stevenspass ↗</a>
           <a class="btn-secondary" href="https://www.reddit.com/r/SummitAtSnoqualmie/" target="_blank" rel="noopener noreferrer">r/Snoqualmie ↗</a>
+          <a class="btn-secondary" href="https://www.reddit.com/r/stevenspass/new/" target="_blank" rel="noopener noreferrer">r/stevenspass ↗</a>
         </div>
       </div>
 
@@ -1219,6 +1196,44 @@ function renderNowTab() {
           : ''
       }
     </div>
+
+    <!-- Cascades Corridor Map -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Cascades Conditions Map</h2>
+          <p class="card-sub">Tap any station pill to switch the location tab below</p>
+        </div>
+      </div>
+      ${renderCascadesMap(
+        snapshots.map((s) => ({
+          ...s,
+          snowBadge: fmtSnow(s.snow24In, state.unitSystem),
+          tier: s.pick.tier,
+        })),
+        activeSnap.id
+      )}
+    </div>
+
+    <!-- 3 Location Sub-Tabs (Snoqualmie | Stevens Pass | Cross Country) -->
+    <div class="now-subtabs" role="tablist" aria-label="Location details">
+      <button type="button" class="now-subtab-btn ${subTab === 'snoqualmie' ? 'active' : ''}" role="tab" aria-selected="${subTab === 'snoqualmie'}" data-now-subtab="snoqualmie">
+        <span>Snoqualmie</span>
+        <span class="now-subtab-sub">${esc(fmtSnow(snoqSnap.snow24In, state.unitSystem))} · ${esc(snoqSnap.pick.primary)}</span>
+      </button>
+      <button type="button" class="now-subtab-btn ${subTab === 'stevens' ? 'active' : ''}" role="tab" aria-selected="${subTab === 'stevens'}" data-now-subtab="stevens">
+        <span>Stevens Pass</span>
+        <span class="now-subtab-sub">${esc(fmtSnow(stevensSnap.snow24In, state.unitSystem))} · ${esc(stevensSnap.pick.primary)}</span>
+      </button>
+      <button type="button" class="now-subtab-btn ${subTab === 'xc' ? 'active' : ''}" role="tab" aria-selected="${subTab === 'xc'}" data-now-subtab="xc">
+        <span>Cross Country</span>
+        <span class="now-subtab-sub">${esc(cabinSnap.xcGrooming?.verdict || 'I-90 Sno-Parks')}</span>
+      </button>
+    </div>
+
+    <div id="now-subtab-panel" role="tabpanel">
+      ${renderSubTabContent()}
+    </div>
   `;
 
   // Mount or preserve existing location sub-tab Live Webcam DOM nodes so progressive refreshes never reload iframes
@@ -1253,23 +1268,23 @@ function renderCamsTab() {
   const allCams = getAllCams();
   const filters = [
     { id: 'all', label: `All (${allCams.length})` },
-    { id: 'stevens', label: 'Stevens / US-2' },
     { id: 'snoqualmie', label: 'Snoqualmie / I-90' },
+    { id: 'stevens', label: 'Stevens / US-2' },
     { id: 'xc', label: 'Cross Country / I-90' },
   ];
 
   const groups = [
     {
-      id: 'stevens',
-      title: 'Stevens Pass · Resort & US-2 Corridor',
-      cls: 'cam-group-stevens',
-      cams: allCams.filter((c) => c.spotId === 'stevens'),
-    },
-    {
       id: 'snoqualmie',
       title: 'Summit at Snoqualmie · Resort & I-90 Pass',
       cls: 'cam-group-snoqualmie',
       cams: allCams.filter((c) => c.spotId === 'snoqualmie'),
+    },
+    {
+      id: 'stevens',
+      title: 'Stevens Pass · Resort & US-2 Corridor',
+      cls: 'cam-group-stevens',
+      cams: allCams.filter((c) => c.spotId === 'stevens'),
     },
     {
       id: 'xc',
@@ -1336,12 +1351,12 @@ function renderHistoryTab() {
 
   const history = state.data.history;
   const fallbackWxStations = [
-    { id: '791:WA:SNTL', spotId: 'stevens', name: 'Stevens Pass (Open-Meteo Past)', shortName: 'Stevens Pass', elevFt: 3940, color: '#0284c7' },
     { id: '672:WA:SNTL', spotId: 'snoqualmie', name: 'Snoqualmie Pass (Open-Meteo Past)', shortName: 'Snoqualmie', elevFt: 4010, color: '#7c3aed' },
+    { id: '791:WA:SNTL', spotId: 'stevens', name: 'Stevens Pass (Open-Meteo Past)', shortName: 'Stevens Pass', elevFt: 3940, color: '#0284c7' },
     { id: '788:WA:SNTL', spotId: 'cabin_creek', name: 'Stampede / XC (Open-Meteo Past)', shortName: 'Stampede (XC)', elevFt: 3850, color: '#059669' },
   ];
-  const baseStations = history?.snotel?.length
-    ? history.snotel
+  const rawBaseStations = history?.snotel?.length
+    ? [...history.snotel]
     : history?.weatherHistory && Object.keys(history.weatherHistory).length
       ? fallbackWxStations
           .filter((m) => history.weatherHistory[m.spotId]?.points?.length)
@@ -1351,6 +1366,10 @@ function renderHistoryTab() {
             points: history.weatherHistory[m.spotId].points || [],
           }))
       : [];
+  const stationOrder = { snoqualmie: 0, stevens: 1, cabin_creek: 2 };
+  const baseStations = rawBaseStations.sort(
+    (a, b) => (stationOrder[a.spotId] ?? 9) - (stationOrder[b.spotId] ?? 9)
+  );
 
   if (!baseStations.length) {
     root.innerHTML = '<div class="card"><div class="empty-note">Historical SNOTEL &amp; weather data unavailable.</div></div>';
@@ -1381,10 +1400,9 @@ function renderHistoryTab() {
     };
   });
 
-  // Smart focus default: highlight any station with an exposed rain-freeze crust first, else Stevens
+  // Default focus to Snoqualmie first (index 0)
   if (!state.historyFocusStationId || !mergedSeries.some((s) => s.id === state.historyFocusStationId)) {
-    const exposed = mergedSeries.find((s) => s.cycle.state === 'exposed' || s.cycle.state === 'thin-cover');
-    state.historyFocusStationId = (exposed || mergedSeries[0]).id;
+    state.historyFocusStationId = mergedSeries[0].id;
   }
   const focusSeries = mergedSeries.find((s) => s.id === state.historyFocusStationId) || mergedSeries[0];
   const enabledSeries = mergedSeries.filter(
@@ -1458,14 +1476,13 @@ function renderHistoryTab() {
         : 'diag-banner';
   const lbLabel = lookbacks.find((l) => l.h === state.historyLookbackHours)?.label || `${state.historyLookbackHours}h`;
 
+  const compactStName = (s) => (s.spotId === 'snoqualmie' ? 'Snoqualmie' : s.spotId === 'stevens' ? 'Stevens' : 'Stampede XC');
+
   root.innerHTML = `
     <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">${esc(lbLabel)} Alpine History Meteogram</h2>
-          <p class="card-sub">Tap a station to focus precip bars &amp; wind gusts · Tap timeline to scrub all 4 panels together</p>
-        </div>
-        <div class="chip-row">
+      <div class="hist-header">
+        <h2 class="card-title">${esc(lbLabel)} Alpine History</h2>
+        <div class="hist-lookbacks" role="group" aria-label="History lookback window">
           ${lookbacks
             .map(
               (lb) => `<button class="chip-btn ${state.historyLookbackHours === lb.h ? 'active' : ''}" data-hist-lookback="${lb.h}" type="button">${lb.label}</button>`
@@ -1474,35 +1491,28 @@ function renderHistoryTab() {
         </div>
       </div>
 
-      <!-- Focus Station Switcher Cards -->
-      <div class="station-grid">
+      <!-- Compact 3-Column Station Switcher Strip (keeps charts above the fold) -->
+      <div class="station-strip" role="tablist" aria-label="History stations">
         ${mergedSeries
           .map((s) => {
             const c = s.cycle;
             const isFocus = s.id === focusSeries.id;
-            const deltaStr =
-              c.deltaDepthIn != null
-                ? ` (${c.deltaDepthIn >= 0 ? '+' : ''}${fmtSnow(c.deltaDepthIn, state.unitSystem)})`
-                : '';
-            return `<article class="st-card ${isFocus ? 'active' : ''}" data-hist-focus="${esc(s.id)}" role="button" tabindex="0">
-              <div class="st-top">
-                <span class="st-name"><span class="st-dot" style="background:${esc(s.color)}"></span>${esc(s.shortName)}</span>
-                <span class="small muted">${esc(fmtElev(s.elevFt, state.unitSystem))}</span>
-              </div>
-              <div class="st-metrics">Depth ${esc(fmtDepth(c.latestDepthIn ?? s.latest?.snowDepthIn, state.unitSystem))}<span style="color:${(c.deltaDepthIn || 0) >= 3 ? 'var(--accent)' : 'var(--muted)'}">${esc(deltaStr)}</span> · ${esc(fmtTemp(c.latestTempF ?? s.latest?.tempF, state.unitSystem))}</div>
-              <div class="st-meta">
-                <span>+${esc(fmtSnow(c.totalSnowIn, state.unitSystem))} snow · ${c.totalRainIn.toFixed(2)}" rain</span>
-                <span class="badge badge-${esc(c.verdictCls)}" style="padding:2px 7px;font-size:0.66rem">${esc(c.verdict)}</span>
-              </div>
-            </article>`;
+            const depthTxt = fmtDepth(c.latestDepthIn ?? s.latest?.snowDepthIn, state.unitSystem);
+            const tempTxt = fmtTemp(c.latestTempF ?? s.latest?.tempF, state.unitSystem);
+            const stStatus = c.shortVerdict || c.verdict;
+            return `<button type="button" class="st-pill ${isFocus ? 'active' : ''}" data-hist-focus="${esc(s.id)}" role="tab" aria-selected="${isFocus ? 'true' : 'false'}" title="${esc(s.shortName)} (${esc(fmtElev(s.elevFt, state.unitSystem))}): +${esc(fmtSnow(c.totalSnowIn, state.unitSystem))} snow, ${c.totalRainIn.toFixed(2)}&quot; rain">
+              <span class="st-pill-name"><span class="st-dot" style="background:${esc(s.color)}"></span>${esc(compactStName(s))}</span>
+              <span class="st-pill-metrics">${esc(depthTxt)} · ${esc(tempTxt)}</span>
+              <span class="st-pill-status ${esc(c.verdictCls)}">${esc(stStatus)}</span>
+            </button>`;
           })
           .join('')}
       </div>
 
-      <!-- Rain->Freeze Crust Diagnosis Banner -->
+      <!-- Compact Rain->Freeze Crust Summary -->
       <div class="${diagBannerCls}">
-        <div><strong>${esc(focusSeries.shortName)}:</strong> ${esc(focusSeries.cycle.diagnosis)}</div>
-        <span class="badge badge-${esc(focusSeries.cycle.verdictCls)}">${esc(focusSeries.cycle.verdict)}</span>
+        <div><strong>${esc(focusSeries.shortName)}</strong> (${esc(fmtElev(focusSeries.elevFt, state.unitSystem))}): ${esc(focusSeries.cycle.diagnosis)}</div>
+        <span class="small muted" style="white-space:nowrap">+${esc(fmtSnow(focusSeries.cycle.totalSnowIn, state.unitSystem))} snow · ${focusSeries.cycle.totalRainIn.toFixed(2)}" rain</span>
       </div>
 
       <!-- Legend -->
@@ -1510,24 +1520,25 @@ function renderHistoryTab() {
         <span class="lg-item"><span class="lg-swatch" style="background:#f97316"></span>Rain (&gt;32°F)</span>
         <span class="lg-item"><span class="lg-swatch" style="background:#a855f7"></span>Mix</span>
         <span class="lg-item"><span class="lg-swatch" style="background:#38bdf8"></span>Snow</span>
-        <span class="lg-item"><span class="lg-swatch" style="background:var(--crust-zone);border:1px solid var(--red)"></span>Refreeze Crust Zone</span>
-        <span class="lg-item"><span class="lg-swatch" style="background:var(--night-band);border:1px solid var(--border)"></span>Overnight (6p–6a)</span>
+        <span class="lg-item"><span class="lg-swatch" style="background:var(--crust-zone);border:1px solid var(--red)"></span>Refreeze Crust</span>
+        ${state.historyLookbackHours <= 96 ? '<span class="lg-item"><span class="lg-swatch" style="background:var(--night-band);border:1px solid var(--border)"></span>Night (6p–6a)</span>' : ''}
       </div>
 
       ${charts.unifiedSvg}
       ${snapStripHtml}
+      <div class="small muted" style="margin-top:6px">Tap a station above to focus precip &amp; wind · tap anywhere on the timeline to scrub all 4 panels together.</div>
     </div>
 
     <!-- Original Telemetry Sources Directory -->
     <div class="card">
       <h3 class="card-title" style="margin-bottom:8px">Official Telemetry &amp; Weather Sources</h3>
       <div class="chip-row">
-        <a class="btn-secondary" href="https://wcc.sc.egov.usda.gov/nwcc/site?sitenum=791" target="_blank" rel="noopener noreferrer">SNOTEL 791 Stevens ↗</a>
         <a class="btn-secondary" href="https://wcc.sc.egov.usda.gov/nwcc/site?sitenum=672" target="_blank" rel="noopener noreferrer">SNOTEL 672 Olallie ↗</a>
+        <a class="btn-secondary" href="https://wcc.sc.egov.usda.gov/nwcc/site?sitenum=791" target="_blank" rel="noopener noreferrer">SNOTEL 791 Stevens ↗</a>
         <a class="btn-secondary" href="https://wcc.sc.egov.usda.gov/nwcc/site?sitenum=788" target="_blank" rel="noopener noreferrer">SNOTEL 788 Stampede ↗</a>
         <a class="btn-secondary" href="https://nwac.us/" target="_blank" rel="noopener noreferrer">NWAC Telemetry ↗</a>
-        <a class="btn-secondary" href="${esc(SPOT_MAP.stevens.links.googleWeather)}" target="_blank" rel="noopener noreferrer">Google Stevens Weather ↗</a>
         <a class="btn-secondary" href="${esc(SPOT_MAP.snoqualmie.links.googleWeather)}" target="_blank" rel="noopener noreferrer">Google Snoqualmie Weather ↗</a>
+        <a class="btn-secondary" href="${esc(SPOT_MAP.stevens.links.googleWeather)}" target="_blank" rel="noopener noreferrer">Google Stevens Weather ↗</a>
       </div>
     </div>
   `;
@@ -1597,10 +1608,10 @@ function renderPlanTab() {
       slot = p.dow === 0 || p.dow === 6 ? 'XC ★' : 'XC';
       slotCls = p.dow === 0 || p.dow === 6 ? 'slot-star' : 'slot-dim';
     } else if (pass.status === 'blackout-no-night') {
-      slot = 'BLKOUT';
+      slot = 'NO PASS';
       slotCls = 'slot-warn';
     } else if (pass.status === 'night-only') {
-      slot = '3p+ NGT';
+      slot = '3pm+';
       slotCls = 'slot-night';
     } else if (p.dow === 1) {
       slot = 'MON ★';
@@ -1609,6 +1620,14 @@ function renderPlanTab() {
       slot = 'FRI ★';
       slotCls = 'slot-star';
     }
+
+    const dayWindHrs = hours.filter((h) => h.dateKey === d.dateKey && h.windMph != null);
+    const avgWindMph =
+      d.avgWindMph != null
+        ? d.avgWindMph
+        : dayWindHrs.length
+          ? Math.round((dayWindHrs.reduce((acc, h) => acc + Number(h.windMph), 0) / dayWindHrs.length) * 10) / 10
+          : null;
 
     const slotBonus = spot.type === 'xc' ? (p.dow === 0 || p.dow === 6 ? 12 : 0) : p.dow === 1 ? 16 : p.dow === 5 ? 11 : pass.status === 'blackout-no-night' ? -60 : 0;
     const score = pick.score + slotBonus - (isRainDay ? 35 : 0);
@@ -1620,6 +1639,7 @@ function renderPlanTab() {
     return {
       idx,
       d,
+      avgWindMph,
       p,
       pass,
       spread,
@@ -1791,6 +1811,7 @@ function renderPlanTab() {
               <div class="chip-row">
                 <span class="badge badge-epic">${selDay.isRainDay ? `${Number(selDay.d.rainIn || 0).toFixed(2)}" rain` : `${esc(fmtSnow(selDay.d.snowIn, state.unitSystem))}${selDay.spread.modelCount >= 2 && selDay.spread.maxSnowIn > selDay.spread.minSnowIn ? ` (${selDay.spread.minSnowIn}–${fmtSnow(selDay.spread.maxSnowIn, state.unitSystem)})` : ''}`}</span>
                 <span class="badge badge-${selDay.d.avgFreezingFt != null && selDay.d.avgFreezingFt > spot.baseElevFt ? 'red' : 'green'}">${state.unitSystem === 'metric' ? '0°C' : '32°F'} @ ${esc(fmtElev(selDay.d.avgFreezingFt, state.unitSystem))}</span>
+                <span class="badge badge-${(selDay.avgWindMph || 0) >= 25 ? 'yellow' : 'info'}">Avg Wind ${esc(fmtWind(selDay.avgWindMph, state.unitSystem))}</span>
                 <span class="badge badge-${(selDay.d.maxWindGustMph || 0) >= 35 ? 'orange' : 'info'}">Gusts ${esc(fmtWind(selDay.d.maxWindGustMph, state.unitSystem))}</span>
                 ${spot.type !== 'xc' ? `<span class="badge badge-${esc(selDay.pass.severity)}">${esc(selDay.pass.badge)}</span>` : ''}
               </div>
@@ -1804,7 +1825,7 @@ function renderPlanTab() {
       <div class="card-header">
         <div>
           <h2 class="card-title">Synchronized 7-Day Ensemble Ribbon &amp; Freezing-Level Profile</h2>
-          <p class="card-sub">Snowfall uncertainty (top) · ${state.unitSystem === 'metric' ? '0°C' : '32°F'} freezing altitude vs ${esc(spot.shortName)} base–summit band (middle) · ridge wind gusts (bottom) · tap to inspect</p>
+          <p class="card-sub">Snowfall uncertainty (top) · ${state.unitSystem === 'metric' ? '0°C' : '32°F'} freezing altitude vs ${esc(spot.shortName)} base–summit band (middle) · ridge avg wind &amp; gusts (bottom) · tap to inspect</p>
         </div>
         <button id="btn-fc-ghost-models" class="chip-btn ${state.showForecastGhostModels ? 'active' : ''}" type="button">
           ${state.showForecastGhostModels ? 'Models: Ribbon + 4' : 'Models: Ribbon'}
@@ -1812,8 +1833,9 @@ function renderPlanTab() {
       </div>
 
       <div class="legend-inline">
-        <span class="lg-item"><span class="lg-line" style="background:var(--accent)"></span>Consensus Median</span>
+        <span class="lg-item"><span class="lg-line" style="background:var(--accent)"></span>Consensus / Avg Wind</span>
         <span class="lg-item"><span class="lg-swatch" style="background:var(--ribbon);border:1px solid var(--ribbon-stroke)"></span>Min–Max Model Spread</span>
+        <span class="lg-item"><span class="lg-line" style="background:var(--purple)"></span>Wind Gusts</span>
         <span class="lg-item"><span class="lg-swatch" style="background:var(--rain);opacity:0.75"></span>Rain / Freeze Above Base</span>
         <span class="lg-item"><span class="lg-swatch" style="background:var(--terrain-band);border:1px solid var(--muted)"></span>${esc(spot.shortName)} Elevation (${esc(fmtElev(spot.baseElevFt, state.unitSystem))}–${esc(fmtElev(spot.summitElevFt, state.unitSystem))})</span>
       </div>
@@ -1850,7 +1872,7 @@ function renderPlanTab() {
                         <span class="badge badge-${esc(w.tier)}">${w.tier === 'epic' ? 'Deep Storm' : w.tier === 'great' ? 'Powder Window' : 'Refresh'}</span>
                       </div>
                       <div class="small muted">${esc(fmtShortDateTime(w.startIso))} → ${esc(fmtShortDateTime(w.endIso))}</div>
-                      <div class="small" style="margin-top:3px">Min temp ${esc(fmtTemp(w.minTempF, state.unitSystem))} · Peak gusts ${esc(fmtWind(w.maxWindMph, state.unitSystem))}</div>
+                      <div class="small" style="margin-top:3px">Min temp ${esc(fmtTemp(w.minTempF, state.unitSystem))} · Avg wind ${esc(fmtWind(w.avgWindMph, state.unitSystem))} · Peak gusts ${esc(fmtWind(w.maxWindMph, state.unitSystem))}</div>
                     </div>`
                   )
                   .join('')}
@@ -1872,7 +1894,7 @@ function renderPlanTab() {
               <th>Rain</th>
               <th>Temp</th>
               <th>Freezing Lvl</th>
-              <th>Max Gust</th>
+              <th>Wind (Avg / Gust)</th>
               ${spot.type !== 'xc' ? '<th>Pass Status</th>' : ''}
               <th>Top Pick</th>
             </tr>
@@ -1882,6 +1904,13 @@ function renderPlanTab() {
               .map((d) => {
                 const p = getPacificParts(`${d.dateKey}T12:00:00-08:00`);
                 const pass = evaluatePassAccess(spot.id, `${d.dateKey}T11:00:00-08:00`);
+                const dayWindHrs = hours.filter((h) => h.dateKey === d.dateKey && h.windMph != null);
+                const dAvgWind =
+                  d.avgWindMph != null
+                    ? d.avgWindMph
+                    : dayWindHrs.length
+                      ? Math.round((dayWindHrs.reduce((acc, h) => acc + Number(h.windMph), 0) / dayWindHrs.length) * 10) / 10
+                      : null;
                 const pick = recommendDiscipline(
                   {
                     snow24In: d.snowIn,
@@ -1900,7 +1929,7 @@ function renderPlanTab() {
                   <td>${d.rainIn >= 0.05 ? `<span class="badge badge-orange">${d.rainIn.toFixed(2)}"</span>` : '0"'}</td>
                   <td>${esc(fmtTemp(d.tempMinF, state.unitSystem))} / ${esc(fmtTemp(d.tempMaxF, state.unitSystem))}</td>
                   <td>${esc(fmtElev(d.avgFreezingFt, state.unitSystem))}</td>
-                  <td>${esc(fmtWind(d.maxWindGustMph, state.unitSystem))}</td>
+                  <td>${esc(fmtWind(dAvgWind, state.unitSystem))} / ${esc(fmtWind(d.maxWindGustMph, state.unitSystem))}</td>
                   ${spot.type !== 'xc' ? `<td><span class="badge badge-${esc(pass.severity)}">${esc(pass.badge)}</span></td>` : ''}
                   <td><span class="badge badge-${esc(pick.tier)}">${esc(pick.primary)}</span></td>
                 </tr>`;
@@ -1963,15 +1992,16 @@ function renderDriveTab() {
   const dest = SPOT_MAP[state.driveDestId] || SPOTS[0];
   const destRoute = drive.routes?.[dest.id] || null;
   const passReport = dest.corridor === 'US-2' ? drive.passes?.stevens : drive.passes?.snoqualmie;
-  const nwsAlerts = dest.corridor === 'US-2' ? state.data.resorts?.alerts?.stevens : state.data.resorts?.alerts?.snoqualmie;
+  const alertsMap = getActiveAlertsMap();
+  const nwsAlerts = dest.corridor === 'US-2' ? alertsMap.stevens : alertsMap.snoqualmie;
   const corridorRoadAlerts = (drive.roadAlerts || []).filter((a) =>
     dest.corridor === 'US-2' ? /US\s*2|I-?405|SR\s*522/i.test(a.road) : /I-?90|I-?405|SR\s*520/i.test(a.road)
   );
 
   const stevensAlerts = (drive.roadAlerts || []).filter((a) => /^US\s*2$/i.test(a.road));
   const snoqAlerts = (drive.roadAlerts || []).filter((a) => /^I-?90$/i.test(a.road));
-  const stevensStatus = evaluateDriveStatus(drive.passes?.stevens, stevensAlerts, state.data.resorts?.alerts?.stevens);
-  const snoqStatus = evaluateDriveStatus(drive.passes?.snoqualmie, snoqAlerts, state.data.resorts?.alerts?.snoqualmie);
+  const stevensStatus = evaluateDriveStatus(drive.passes?.stevens, stevensAlerts, alertsMap.stevens);
+  const snoqStatus = evaluateDriveStatus(drive.passes?.snoqualmie, snoqAlerts, alertsMap.snoqualmie);
 
   const todayKey = toPacificDateKey(state.nowMs);
   const dow = getPacificParts(state.nowMs).dow;
@@ -2074,11 +2104,11 @@ function renderDriveTab() {
       </div>
     </div>
 
-    <!-- WSDOT Mountain Pass Conditions (US-2 & I-90 Side-by-Side) -->
+    <!-- WSDOT Mountain Pass Conditions (I-90 & US-2 Side-by-Side) -->
     <div class="grid-2">
       ${[
-        { key: 'stevens', title: 'US-2 Stevens Pass (4,061 ft)', rep: drive.passes?.stevens, status: stevensStatus },
         { key: 'snoqualmie', title: 'I-90 Snoqualmie Pass (3,022 ft)', rep: drive.passes?.snoqualmie, status: snoqStatus },
+        { key: 'stevens', title: 'US-2 Stevens Pass (4,061 ft)', rep: drive.passes?.stevens, status: stevensStatus },
       ]
         .map(
           ({ title, rep, status }) => `<div class="card">
@@ -2108,19 +2138,45 @@ function renderDriveTab() {
 
     <!-- Active WSDOT Road & NWS Alerts -->
     <div class="card">
-      <h3 class="card-title" style="margin-bottom:8px">Corridor Alerts &amp; Incidents (${esc(dest.corridor)})</h3>
+      <div class="card-header" style="margin-bottom:8px">
+        <h3 class="card-title">Corridor Alerts &amp; Incidents (${esc(dest.corridor)})</h3>
+        ${
+          state.data.alerts?.fetchedAtIso
+            ? `<span class="small muted">NWS checked ${esc(fmtAgeText(Date.parse(state.data.alerts.fetchedAtIso), state.nowMs))} (4h cache)</span>`
+            : ''
+        }
+      </div>
       ${
         corridorRoadAlerts.length || nwsAlerts?.length
           ? [
-              ...(nwsAlerts || []).map(
-                (a) => `<div class="issue-item high"><strong>NWS ${esc(a.event)}</strong><div class="small">${esc(a.headline)}</div></div>`
-              ),
-              ...corridorRoadAlerts.map(
-                (a) => `<div class="issue-item ${a.roadClosedFlag ? 'high' : 'medium'}">
-                  <strong>${esc(a.road)} ${esc(a.direction)} · ${esc(a.category)}</strong>
-                  <div class="small">${esc(a.headline)}</div>
-                </div>`
-              ),
+              ...(nwsAlerts || []).map((a) => {
+                const issuedIso = a.sent || a.onset || null;
+                const issuedMs = issuedIso ? Date.parse(issuedIso) : NaN;
+                const ageTxt = Number.isFinite(issuedMs)
+                  ? `Issued ${fmtAgeText(issuedMs, state.nowMs)} (${fmtShortDateTime(issuedIso)})`
+                  : 'Active alert';
+                const endsTxt = a.ends ? ` · Until ${fmtShortDateTime(a.ends)}` : '';
+                return `<div class="issue-item high">
+                  <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline">
+                    <strong>NWS ${esc(a.event)}</strong>
+                    <span class="small muted">${esc(ageTxt)}${esc(endsTxt)}</span>
+                  </div>
+                  <div class="small" style="margin-top:2px">${esc(a.headline)}</div>
+                </div>`;
+              }),
+              ...corridorRoadAlerts.map((a) => {
+                const updMs = a.updatedIso ? Date.parse(a.updatedIso) : NaN;
+                const ageTxt = Number.isFinite(updMs)
+                  ? `Updated ${fmtAgeText(updMs, state.nowMs)} (${fmtShortDateTime(a.updatedIso)})`
+                  : 'Timestamp unavailable';
+                return `<div class="issue-item ${a.roadClosedFlag ? 'high' : 'medium'}">
+                  <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline">
+                    <strong>${esc(a.road)} ${esc(a.direction)} · ${esc(a.category)}</strong>
+                    <span class="small muted">${esc(ageTxt)}</span>
+                  </div>
+                  <div class="small" style="margin-top:2px">${esc(a.headline)}</div>
+                </div>`;
+              }),
             ].join('')
           : '<div class="empty-note">No active road closures or major incidents reported on this corridor.</div>'
       }
@@ -2258,13 +2314,43 @@ function saveClientCache() {
   } catch {}
 }
 
+function saveAlertsCache(payload) {
+  if (isDemo || !payload?.alerts) return;
+  try {
+    localStorage.setItem(
+      ALERTS_STORAGE_KEY,
+      JSON.stringify({
+        version: CLIENT_CACHE_VERSION,
+        savedAtMs: Date.now(),
+        data: payload,
+      })
+    );
+  } catch {}
+}
+
 function hydrateFromClientCache() {
   if (isDemo) return false;
+  let hydrated = false;
+
+  // 1) Independently hydrate 4-hour cached NWS weather alerts for instant 0ms display
+  try {
+    const rawAlerts = localStorage.getItem(ALERTS_STORAGE_KEY);
+    const aRes = readValidAlertsCache(rawAlerts, Date.now());
+    if (aRes.valid) {
+      state.data.alerts = aRes.data;
+      hydrated = true;
+    } else if (aRes.expired) {
+      localStorage.removeItem(ALERTS_STORAGE_KEY);
+    }
+  } catch {}
+
+  // 2) Hydrate 30-minute SWR telemetry cache
   let raw = null;
   try {
     raw = localStorage.getItem(CACHE_STORAGE_KEY);
   } catch {
-    return false;
+    if (hydrated) renderCurrentTab();
+    return hydrated;
   }
   const res = readValidClientCache(raw, Date.now());
   if (!res.valid) {
@@ -2273,9 +2359,10 @@ function hydrateFromClientCache() {
         localStorage.removeItem(CACHE_STORAGE_KEY);
       } catch {}
     }
-    return false;
+    if (hydrated) renderCurrentTab();
+    return hydrated;
   }
-  state.data = { ...state.data, ...res.data };
+  state.data = { ...state.data, ...res.data, alerts: state.data.alerts || res.data.alerts || null };
   state.cacheStatusText = `Cached (${res.ageMin < 1 ? '<1m' : `${res.ageMin}m`} ago) · Updating…`;
   renderCurrentTab();
   return true;
@@ -2292,11 +2379,11 @@ function shouldRenderForEndpoint(key) {
   if (state.tab === 'cams') return key === 'resorts' || key === 'drive';
   if (state.tab === 'history') return key === 'history';
   if (state.tab === 'plan') return key === 'forecastAll';
-  if (state.tab === 'drive') return key === 'drive' || key === 'resorts' || key === 'forecastAll';
+  if (state.tab === 'drive') return key === 'drive' || key === 'resorts' || key === 'alerts' || key === 'forecastAll';
   return false;
 }
 
-async function loadAllData() {
+async function loadAllData({ forceAlerts = false } = {}) {
   state.camCacheBust = Date.now();
   if (isDemo) {
     const mod = await getDemoModule();
@@ -2305,6 +2392,7 @@ async function loadAllData() {
     state.cacheStatusText = null;
     state.data = {
       resorts: bundle.resorts,
+      alerts: { fetchedAtIso: bundle.nowIso, ttlSeconds: 14400, alerts: bundle.resorts?.alerts || { snoqualmie: [], stevens: [] } },
       forecastAll: bundle.forecastAll,
       history: bundle.history,
       drive: bundle.drive,
@@ -2326,6 +2414,10 @@ async function loadAllData() {
     ['drive', '/api/drive'],
     ['intel', '/api/intel'],
   ];
+  // Only hit /api/alerts when our 4-hour client cache is missing/expired (or user clicks manual Refresh)
+  if (forceAlerts || !state.data.alerts?.alerts) {
+    endpoints.unshift(['alerts', '/api/alerts']);
+  }
 
   let remaining = endpoints.length;
   await Promise.allSettled(
@@ -2333,6 +2425,11 @@ async function loadAllData() {
       try {
         const payload = await fetchJsonSafe(url);
         state.data[key] = payload;
+        if (key === 'alerts') saveAlertsCache(payload);
+        else if (key === 'resorts' && payload?.alerts && !state.data.alerts?.alerts) {
+          state.data.alerts = { fetchedAtIso: payload.fetchedAtIso, ttlSeconds: 14400, alerts: payload.alerts };
+          saveAlertsCache(state.data.alerts);
+        }
         remaining -= 1;
         if (remaining === 0) {
           state.cacheStatusText = null;
@@ -2497,7 +2594,7 @@ function bindEvents() {
       return;
     }
     if (e.target.closest('#refresh-all')) {
-      loadAllData();
+      loadAllData({ forceAlerts: true });
       return;
     }
     const demoBtn = e.target.closest('[data-demo-scenario]');

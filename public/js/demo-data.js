@@ -96,13 +96,14 @@ function buildForecastHours(baseDateIso, pattern) {
     hours.push(row);
 
     if (!byDay.has(dateKey)) {
-      byDay.set(dateKey, { dateKey, snowIn: 0, rainIn: 0, temps: [], freezes: [], maxWindGustMph: 0, sawRain: false, hadRainThenFreeze: false });
+      byDay.set(dateKey, { dateKey, snowIn: 0, rainIn: 0, temps: [], freezes: [], winds: [], maxWindGustMph: 0, sawRain: false, hadRainThenFreeze: false });
     }
     const d = byDay.get(dateKey);
     d.snowIn += row.snowfallIn;
     d.rainIn += row.rainIn;
     d.temps.push(row.tempF);
     d.freezes.push(row.freezingLevelFt);
+    d.winds.push(row.windMph);
     d.maxWindGustMph = Math.max(d.maxWindGustMph, row.windGustMph);
     if (row.rainIn >= 0.08) d.sawRain = true;
     if (d.sawRain && row.tempF <= 30) d.hadRainThenFreeze = true;
@@ -116,6 +117,7 @@ function buildForecastHours(baseDateIso, pattern) {
     tempMinF: Math.min(...d.temps),
     tempMaxF: Math.max(...d.temps),
     avgFreezingFt: Math.round(d.freezes.reduce((a, b) => a + b, 0) / d.freezes.length),
+    avgWindMph: Math.round((d.winds.reduce((a, b) => a + b, 0) / d.winds.length) * 10) / 10,
     maxWindGustMph: d.maxWindGustMph,
     hadRainThenFreeze: d.hadRainThenFreeze,
   }));
@@ -194,13 +196,13 @@ function buildPastHistory(nowIso, scenario) {
     };
   };
 
-  const st = makeStation('791:WA:SNTL', 'stevens', 'Stevens Pass SNOTEL', 'Stevens SNOTEL', 3940, '#0284c7', 42, -1.5, 1.35);
   const sn = makeStation('672:WA:SNTL', 'snoqualmie', 'Olallie Meadows (Snoqualmie)', 'Snoqualmie (Olallie)', 4010, '#7c3aed', 34, 0.2, 1.0);
+  const st = makeStation('791:WA:SNTL', 'stevens', 'Stevens Pass SNOTEL', 'Stevens SNOTEL', 3940, '#0284c7', 42, -1.5, 1.35);
   const xc = makeStation('788:WA:SNTL', 'cabin_creek', 'Stampede Pass (Cabin Creek / Crystal)', 'Stampede (XC)', 3850, '#059669', 29, 0.8, 0.8);
   return {
     fetchedAtIso: nowIso,
-    snotel: [st, sn, xc],
-    weatherHistory: { stevens: st, snoqualmie: sn, cabin_creek: xc },
+    snotel: [sn, st, xc],
+    weatherHistory: { snoqualmie: sn, stevens: st, cabin_creek: xc },
     errors: [],
   };
 }
@@ -510,14 +512,14 @@ export function getDemoBundle(scenario = 'powder_weekend') {
       },
     },
     alerts: {
-      stevens: isStorm
-        ? [{ event: 'Winter Storm Warning', severity: 'Severe', headline: 'Winter Storm Warning until Sun 4:00 PM PST — 12 to 20 inches snow, gusts to 40 mph' }]
-        : isRain
-          ? [{ event: 'Hydrologic Outlook / Snowmelt', severity: 'Moderate', headline: 'Rising snow levels to 5,200 ft with rain on snowpack' }]
-          : [],
       snoqualmie: isStorm
-        ? [{ event: 'Winter Storm Warning', severity: 'Severe', headline: 'Winter Storm Warning for I-90 Snoqualmie Pass — heavy snow bursts & slick roads' }]
+        ? [{ event: 'Winter Storm Warning', severity: 'Severe', headline: 'Winter Storm Warning for I-90 Snoqualmie Pass — heavy snow bursts & slick roads', sent: new Date(Date.parse(nowIso) - 3 * 3600_000).toISOString(), onset: new Date(Date.parse(nowIso) - 3 * 3600_000).toISOString(), ends: new Date(Date.parse(nowIso) + 28 * 3600_000).toISOString() }]
         : [],
+      stevens: isStorm
+        ? [{ event: 'Winter Storm Warning', severity: 'Severe', headline: 'Winter Storm Warning until Sun 4:00 PM PST — 12 to 20 inches snow, gusts to 40 mph', sent: new Date(Date.parse(nowIso) - 4 * 3600_000).toISOString(), onset: new Date(Date.parse(nowIso) - 4 * 3600_000).toISOString(), ends: new Date(Date.parse(nowIso) + 28 * 3600_000).toISOString() }]
+        : isRain
+          ? [{ event: 'Hydrologic Outlook / Snowmelt', severity: 'Moderate', headline: 'Rising snow levels to 5,200 ft with rain on snowpack', sent: new Date(Date.parse(nowIso) - 5 * 3600_000).toISOString(), onset: new Date(Date.parse(nowIso) - 5 * 3600_000).toISOString(), ends: new Date(Date.parse(nowIso) + 18 * 3600_000).toISOString() }]
+          : [],
     },
     errors: [],
   };
@@ -595,7 +597,7 @@ export function getDemoBundle(scenario = 'powder_weekend') {
             priority: 2,
             roadClosedFlag: 0,
             headline: 'Winter driving conditions from Skykomish (MP 49) to Stevens Pass Summit (MP 64); expect 15–25 min delays.',
-            updatedIso: nowIso,
+            updatedIso: new Date(Date.parse(nowIso) - 42 * 60_000).toISOString(),
           },
           {
             id: 2,
@@ -605,7 +607,7 @@ export function getDemoBundle(scenario = 'powder_weekend') {
             priority: 3,
             roadClosedFlag: 0,
             headline: 'Snowplow operations active MP 47 to MP 62 near Snoqualmie Summit and Cabin Creek.',
-            updatedIso: nowIso,
+            updatedIso: new Date(Date.parse(nowIso) - 95 * 60_000).toISOString(),
           },
         ]
       : [],

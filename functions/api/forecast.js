@@ -1,8 +1,8 @@
 import { fetchWithTimeout, jsonResponse, withEdgeCache, parsePacificWallClockToIso, mToFt, round1 } from './_lib.js';
 
 const SPOT_COORDS = {
-  stevens: { lat: 47.7448, lon: -121.089, elevM: 1238, baseElevFt: 4061 },
   snoqualmie: { lat: 47.4204, lon: -121.4138, elevM: 945, baseElevFt: 3000 },
+  stevens: { lat: 47.7448, lon: -121.089, elevM: 1238, baseElevFt: 4061 },
   cabin_creek: { lat: 47.2965, lon: -121.2886, elevM: 780, baseElevFt: 2500 },
   crystal_springs: { lat: 47.3073, lon: -121.3186, elevM: 760, baseElevFt: 2420 },
   hyak: { lat: 47.3924, lon: -121.391, elevM: 810, baseElevFt: 2600 },
@@ -88,6 +88,7 @@ export function parseOpenMeteoForecast(raw, spotId) {
         rainIn: 0,
         temps: [],
         freezes: [],
+        winds: [],
         maxWindGustMph: 0,
         sawRain: false,
         sawPostRainFreeze: false,
@@ -98,6 +99,7 @@ export function parseOpenMeteoForecast(raw, spotId) {
     day.rainIn += row.rainIn || 0;
     if (row.tempF != null) day.temps.push(row.tempF);
     if (row.freezingLevelFt != null) day.freezes.push(row.freezingLevelFt);
+    if (row.windMph != null) day.winds.push(row.windMph);
     if ((row.windGustMph || 0) > day.maxWindGustMph) day.maxWindGustMph = row.windGustMph;
     if ((row.rainIn || 0) >= 0.08) day.sawRain = true;
     if (day.sawRain && row.tempF != null && row.tempF <= 30) day.sawPostRainFreeze = true;
@@ -111,6 +113,7 @@ export function parseOpenMeteoForecast(raw, spotId) {
     tempMinF: d.temps.length ? round1(Math.min(...d.temps)) : null,
     tempMaxF: d.temps.length ? round1(Math.max(...d.temps)) : null,
     avgFreezingFt: d.freezes.length ? Math.round(d.freezes.reduce((a, b) => a + b, 0) / d.freezes.length) : null,
+    avgWindMph: d.winds.length ? round1(d.winds.reduce((a, b) => a + b, 0) / d.winds.length) : 0,
     maxWindGustMph: round1(d.maxWindGustMph) ?? 0,
     hadRainThenFreeze: d.sawPostRainFreeze,
   }));
@@ -142,8 +145,8 @@ async function fetchSpotForecast(spotId, modelsList = MODELS) {
 export async function onRequestGet({ request, waitUntil }) {
   const url = new URL(request.url);
   const mode = url.searchParams.get('mode') || 'spot';
-  const spotId = url.searchParams.get('spot') || 'stevens';
-  const cacheUrl = `https://cache.pnw-snow.internal/api/forecast/v2?mode=${encodeURIComponent(mode)}&spot=${encodeURIComponent(spotId)}`;
+  const spotId = url.searchParams.get('spot') || 'snoqualmie';
+  const cacheUrl = `https://cache.pnw-snow.internal/api/forecast/v3?mode=${encodeURIComponent(mode)}&spot=${encodeURIComponent(spotId)}`;
 
   return withEdgeCache(request, waitUntil, cacheUrl, 600, async () => {
     try {

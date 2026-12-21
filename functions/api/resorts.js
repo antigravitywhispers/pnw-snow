@@ -7,6 +7,8 @@ import {
   decodeHtmlEntities,
   round1,
 } from './_lib.js';
+import { fetchCachedNwsAlerts, parseNwsAlerts } from './alerts.js';
+export { parseNwsAlerts };
 
 const BROWSER_UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -422,18 +424,6 @@ export function parseNwacZones(geojson) {
   return result;
 }
 
-export function parseNwsAlerts(geojson) {
-  return (geojson?.features || []).map((f) => ({
-    id: f.id || f?.properties?.id,
-    event: f?.properties?.event || 'Weather Alert',
-    severity: f?.properties?.severity || 'Moderate',
-    headline: f?.properties?.headline || '',
-    onset: f?.properties?.onset || null,
-    ends: f?.properties?.ends || f?.properties?.expires || null,
-    description: String(f?.properties?.description || '').slice(0, 600),
-  }));
-}
-
 async function probeBrownriceCamHealth(cam) {
   const sn = (cam.embedUrl || '').split('/embed/')[1]?.split('?')[0] || '';
   if (!sn) return cam;
@@ -473,11 +463,11 @@ async function probeBrownriceCamHealth(cam) {
   }
 }
 
-export async function onRequestGet({ request, waitUntil }) {
+export async function onRequestGet({ request, env, waitUntil }) {
   return withEdgeCache(
     request,
     waitUntil,
-    'https://cache.pnw-snow.internal/api/resorts/v5',
+    'https://cache.pnw-snow.internal/api/resorts/v6',
     180,
     async () => {
       const [
@@ -486,8 +476,7 @@ export async function onRequestGet({ request, waitUntil }) {
         stevensBlogRes,
         kongsRes,
         nwacRes,
-        nwsStevensRes,
-        nwsSnoqRes,
+        cachedAlertsRes,
         stevensCamsHealthRes,
       ] = await Promise.allSettled([
         fetchWithTimeout('https://www.summitatsnoqualmie.com/api/reportpal?resortName=ss&useReportPal=true', {
@@ -505,12 +494,7 @@ export async function onRequestGet({ request, waitUntil }) {
         fetchWithTimeout('https://api.avalanche.org/v2/public/products/map-layer/NWAC', {
           headers: { 'user-agent': BROWSER_UA },
         }),
-        fetchWithTimeout('https://api.weather.gov/alerts/active?point=47.7448,-121.0890', {
-          headers: { accept: 'application/geo+json', 'user-agent': '(pnw-snow-hub, antigravitywhispers@gmail.com)' },
-        }),
-        fetchWithTimeout('https://api.weather.gov/alerts/active?point=47.4204,-121.4138', {
-          headers: { accept: 'application/geo+json', 'user-agent': '(pnw-snow-hub, antigravitywhispers@gmail.com)' },
-        }),
+        fetchCachedNwsAlerts(env, waitUntil),
         Promise.all(STEVENS_LIVE_CAMS.map((c) => probeBrownriceCamHealth(c))),
       ]);
 
@@ -612,17 +596,10 @@ export async function onRequestGet({ request, waitUntil }) {
         }
       }
 
-      const alerts = { stevens: [], snoqualmie: [] };
-      if (nwsStevensRes.status === 'fulfilled' && nwsStevensRes.value.ok) {
-        try {
-          alerts.stevens = parseNwsAlerts(await nwsStevensRes.value.json());
-        } catch {}
-      }
-      if (nwsSnoqRes.status === 'fulfilled' && nwsSnoqRes.value.ok) {
-        try {
-          alerts.snoqualmie = parseNwsAlerts(await nwsSnoqRes.value.json());
-        } catch {}
-      }
+      const alerts =
+        cachedAlertsRes.status === 'fulfilled' && cachedAlertsRes.value?.alerts
+          ? cachedAlertsRes.value.alerts
+          : { snoqualmie: [], stevens: [] };
 
       const resolvedStevensCams =
         stevensCamsHealthRes.status === 'fulfilled' && Array.isArray(stevensCamsHealthRes.value)

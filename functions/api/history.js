@@ -2,16 +2,6 @@ import { fetchWithTimeout, jsonResponse, withEdgeCache, parsePacificWallClockToI
 
 const SNOTEL_STATIONS = [
   {
-    id: '791:WA:SNTL',
-    spotId: 'stevens',
-    name: 'Stevens Pass SNOTEL',
-    shortName: 'Stevens SNOTEL',
-    elevFt: 3940,
-    lat: 47.7461,
-    lon: -121.0929,
-    color: '#0284c7',
-  },
-  {
     id: '672:WA:SNTL',
     spotId: 'snoqualmie',
     name: 'Olallie Meadows (Snoqualmie)',
@@ -20,6 +10,16 @@ const SNOTEL_STATIONS = [
     lat: 47.3741,
     lon: -121.4421,
     color: '#7c3aed',
+  },
+  {
+    id: '791:WA:SNTL',
+    spotId: 'stevens',
+    name: 'Stevens Pass SNOTEL',
+    shortName: 'Stevens SNOTEL',
+    elevFt: 3940,
+    lat: 47.7461,
+    lon: -121.0929,
+    color: '#0284c7',
   },
   {
     id: '788:WA:SNTL',
@@ -34,8 +34,8 @@ const SNOTEL_STATIONS = [
 ];
 
 const WEATHER_POINTS = [
-  { spotId: 'stevens', label: 'Stevens Pass', lat: 47.7448, lon: -121.089, elevM: 1238, color: '#0284c7' },
   { spotId: 'snoqualmie', label: 'Snoqualmie Base', lat: 47.4204, lon: -121.4138, elevM: 945, color: '#7c3aed' },
+  { spotId: 'stevens', label: 'Stevens Pass', lat: 47.7448, lon: -121.089, elevM: 1238, color: '#0284c7' },
   { spotId: 'cabin_creek', label: 'Cabin Creek / Crystal XC', lat: 47.276, lon: -121.273, elevM: 775, color: '#059669' },
 ];
 
@@ -180,7 +180,7 @@ export async function onRequestGet({ request, waitUntil }) {
   return withEdgeCache(
     request,
     waitUntil,
-    'https://cache.pnw-snow.internal/api/history/v2',
+    'https://cache.pnw-snow.internal/api/history/v3',
     300,
     async () => {
       const triplets = SNOTEL_STATIONS.map((s) => s.id).join(',');

@@ -17,8 +17,11 @@ import {
   formatFreshness,
   cacheBustUrl,
   readValidClientCache,
+  readValidAlertsCache,
   CLIENT_CACHE_TTL_MS,
+  ALERTS_CACHE_TTL_MS,
   CLIENT_CACHE_VERSION,
+  SPOTS,
   fmtSnow,
   fmtTemp,
 } from '../public/js/snow-engine.js';
@@ -32,6 +35,7 @@ import {
   parseKongsbergersGrooming,
 } from '../functions/api/resorts.js';
 import { sanitizeRedditCachePayload } from '../functions/api/intel/reddit-cache.js';
+import { parseNwsAlerts, ALERTS_TTL_SEC } from '../functions/api/alerts.js';
 import { parseWsdotPassReports, parseWsdotCamsAndWeather } from '../functions/api/drive.js';
 import { parseOpenMeteoForecast } from '../functions/api/forecast.js';
 import { isAllowedCamUrl, sniffImageContentType } from '../functions/api/cam-proxy.js';
@@ -341,6 +345,22 @@ export const TEST_CASES = [
       );
       assertEqual(expiredCache.valid, false, '>30m old cache must NOT hydrate');
       assertEqual(expiredCache.expired, true, '>30m old cache must be marked expired for purge');
+
+      // 4-hour weather alerts cache & Snoqualmie-first default order
+      assertEqual(SPOTS[0].id, 'snoqualmie', 'Snoqualmie must be default first spot');
+      assertEqual(ALERTS_TTL_SEC, 14400, 'Server weather alerts TTL is 4 hours');
+      const freshAlerts = readValidAlertsCache(
+        JSON.stringify({ version: CLIENT_CACHE_VERSION, savedAtMs: nowMs - 2 * 3600_000, data: { alerts: { snoqualmie: [], stevens: [] } } }),
+        nowMs
+      );
+      assertEqual(freshAlerts.valid, true, '2h old alerts cache must hydrate within 4h TTL');
+      const expiredAlerts = readValidAlertsCache(
+        JSON.stringify({ version: CLIENT_CACHE_VERSION, savedAtMs: nowMs - ALERTS_CACHE_TTL_MS - 1000, data: { alerts: { snoqualmie: [], stevens: [] } } }),
+        nowMs
+      );
+      assertEqual(expiredAlerts.valid, false, '>4h old alerts cache must expire');
+      const parsedNws = parseNwsAlerts({ features: [{ id: 'a1', properties: { event: 'Winter Storm Warning', sent: '2026-12-19T14:00:00Z', headline: 'Heavy snow' } }] });
+      assertEqual(parsedNws[0].sent, '2026-12-19T14:00:00Z', 'NWS alert preserves sent timestamp for age display');
     },
   },
   {
@@ -458,8 +478,10 @@ export const TEST_CASES = [
           wind_speed_10m_gfs_hrrr: [12],
           wind_gusts_10m_gfs_hrrr: [22],
         },
-      }, 'stevens');
+      }, 'snoqualmie');
       assertEqual(fcFt.hours[0].freezingLevelFt, 3248, 'freezing level already in ft must not multiply by 3.28');
+      assertEqual(fcFt.daily[0].avgWindMph, 12, 'daily forecast includes avgWindMph alongside maxWindGustMph');
+      assertEqual(fcFt.daily[0].maxWindGustMph, 22, 'daily forecast preserves maxWindGustMph');
       const fcM = parseOpenMeteoForecast({
         hourly_units: { freezing_level_height_gfs_hrrr: 'm' },
         hourly: {

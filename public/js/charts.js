@@ -388,12 +388,12 @@ export function renderForecastChart(hours = [], opts = {}) {
   const padR = isCompact ? 12 : 18;
   const plotW = W - padL - padR;
 
-  const p1Top = 44;
+  const p1Top = 46;
   const p1H = isCompact ? 110 : 136;
-  const p2Top = p1Top + p1H + 26;
+  const p2Top = p1Top + p1H + 30;
   const p2H = isCompact ? 96 : 114;
-  const p3Top = p2Top + p2H + 26;
-  const p3H = isCompact ? 58 : 70;
+  const p3Top = p2Top + p2H + 30;
+  const p3H = isCompact ? 62 : 74;
   const H = p3Top + p3H + 26;
 
   const activeModels = FORECAST_MODELS.filter((m) => visibleModels.has(m.id));
@@ -581,13 +581,18 @@ export function renderForecastChart(hours = [], opts = {}) {
       <text x="${(wx + (onRight ? 6 : -6)).toFixed(1)}" y="${Math.max(p2Top + 11, wy - 4).toFixed(1)}" text-anchor="${onRight ? 'start' : 'end'}" fill="var(--orange)" font-size="${isCompact ? 8.3 : 9.3}" font-weight="800">${esc(fmtElev(peakWarmFt, unitSystem))} Warm</text>`;
   }
 
-  // Panel 3: Ridge Wind Gusts + 35 mph Lift-Hold Danger Strip
-  const gustVals = hours.map((h) => Number(h.windGustMph ?? h.windMph) || 0);
+  // Panel 3: Ridge Wind (Sustained Avg + Gusts) + 35 mph Lift-Hold Danger Strip
+  const sustVals = hours.map((h) => Number(h.windMph ?? h.windGustMph) || 0);
+  const gustVals = hours.map((h) => Math.max(Number(h.windGustMph ?? h.windMph) || 0, Number(h.windMph) || 0));
   const maxW = Math.max(50, Math.ceil((Math.max(...gustVals, 40) + 4) / 10) * 10);
   const yWind = (w) => p3Top + p3H - (Math.min(maxW, Math.max(0, w)) / maxW) * p3H;
   const yHold = yWind(35);
+  const sustLine = sustVals.map((s, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yWind(s).toFixed(1)}`).join(' ');
   const windLine = gustVals.map((g, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yWind(g).toFixed(1)}`).join(' ');
-  const windArea = `M${xOf(0).toFixed(1)},${(p3Top + p3H).toFixed(1)} ${gustVals.map((g, i) => `L${xOf(i).toFixed(1)},${yWind(g).toFixed(1)}`).join(' ')} L${xOf(hours.length - 1).toFixed(1)},${(p3Top + p3H).toFixed(1)} Z`;
+  const gustTopPts = gustVals.map((g, i) => `${xOf(i).toFixed(1)},${yWind(g).toFixed(1)}`);
+  const sustBotPts = [...sustVals].reverse().map((s, r) => `${xOf(sustVals.length - 1 - r).toFixed(1)},${yWind(s).toFixed(1)}`);
+  const windBandArea = `M${gustTopPts.join(' L')} L${sustBotPts.join(' L')} Z`;
+  const sustArea = `M${xOf(0).toFixed(1)},${(p3Top + p3H).toFixed(1)} ${sustVals.map((s, i) => `L${xOf(i).toFixed(1)},${yWind(s).toFixed(1)}`).join(' ')} L${xOf(hours.length - 1).toFixed(1)},${(p3Top + p3H).toFixed(1)} Z`;
 
   // Collision-pushed Storm Window chips (plus warm rain spike chip if applicable)
   const chipNodes = windows.map((w, idx) => {
@@ -652,10 +657,12 @@ export function renderForecastChart(hours = [], opts = {}) {
     const h = hours[selectedIndex];
     const cx = xOf(selectedIndex);
     const st = stats[selectedIndex];
+    const sW = sustVals[selectedIndex];
     const g = gustVals[selectedIndex];
     cursorMarkup = `<line x1="${cx.toFixed(1)}" y1="${p1Top}" x2="${cx.toFixed(1)}" y2="${p3Top + p3H}" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="3 2"/>
       <circle cx="${cx.toFixed(1)}" cy="${ySnow(st.medS).toFixed(1)}" r="4" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.5"/>
       ${h.freezingLevelFt != null ? `<circle cx="${cx.toFixed(1)}" cy="${yElev(Number(h.freezingLevelFt)).toFixed(1)}" r="4" fill="${Number(h.freezingLevelFt) > baseElevFt ? 'var(--rain)' : 'var(--accent)'}" stroke="var(--surface)" stroke-width="1.5"/>` : ''}
+      <circle cx="${cx.toFixed(1)}" cy="${yWind(sW).toFixed(1)}" r="3.4" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.3"/>
       <circle cx="${cx.toFixed(1)}" cy="${yWind(g).toFixed(1)}" r="3.8" fill="var(--purple)" stroke="var(--surface)" stroke-width="1.5"/>`;
   }
 
@@ -687,7 +694,7 @@ export function renderForecastChart(hours = [], opts = {}) {
     ${handoffSvg}
 
     <!-- PANEL 1: Snowfall Rate & Multi-Model Uncertainty Ribbon -->
-    <text x="${padL}" y="${p1Top - 28}" fill="var(--text)" font-size="${fTitle}" font-weight="800">1. Snowfall Rate &amp; Model Spread (${unitSystem === 'metric' ? 'cm/hr' : 'in/hr'})</text>
+    <text x="2" y="${p1Top - 30}" fill="var(--text)" font-size="${fTitle}" font-weight="800">Snowfall Rate &amp; Model Spread (${unitSystem === 'metric' ? 'cm/hr' : 'in/hr'})</text>
     ${[0, maxRate / 2, maxRate]
       .map((v) => {
         const y = ySnow(v);
@@ -701,7 +708,7 @@ export function renderForecastChart(hours = [], opts = {}) {
     <path d="${medLine}" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linejoin="round"/>
 
     <!-- PANEL 2: 32°F Freezing Level vs Resort Base-Summit Elevation Band -->
-    <text x="${padL}" y="${p2Top - 7}" fill="var(--text)" font-size="${fTitle}" font-weight="800">2. ${unitSystem === 'metric' ? '0°C' : '32°F'} Freezing Level vs ${esc(spotName)} Elevation</text>
+    <text x="2" y="${p2Top - 10}" fill="var(--text)" font-size="${fTitle}" font-weight="800">${unitSystem === 'metric' ? '0°C' : '32°F'} Freezing Level vs ${esc(spotName)} Elevation</text>
     ${elevTicks
       .map((ft) => {
         const y = yElev(ft);
@@ -719,8 +726,8 @@ export function renderForecastChart(hours = [], opts = {}) {
     ${freezeLine ? `<path d="${freezeLine}" fill="none" stroke="var(--text)" stroke-width="2.1" stroke-linejoin="round" opacity="0.86"/>` : ''}
     ${peakWarmSvg}
 
-    <!-- PANEL 3: Ridge Wind Gusts & Lift-Hold Risk -->
-    <text x="${padL}" y="${p3Top - 7}" fill="var(--text)" font-size="${fTitle}" font-weight="800">3. Ridge Wind Gusts &amp; Lift-Hold Risk (${unitSystem === 'metric' ? 'km/h' : 'mph'})</text>
+    <!-- PANEL 3: Ridge Wind (Avg & Gusts) & Lift-Hold Risk -->
+    <text x="2" y="${p3Top - 10}" fill="var(--text)" font-size="${fTitle}" font-weight="800">Ridge Wind (Avg &amp; Gusts) &amp; Lift-Hold Risk (${unitSystem === 'metric' ? 'km/h' : 'mph'})</text>
     <rect x="${padL}" y="${p3Top}" width="${plotW}" height="${Math.max(2, yHold - p3Top).toFixed(1)}" fill="var(--red)" opacity="0.14"/>
     <line x1="${padL}" y1="${yHold.toFixed(1)}" x2="${padL + plotW}" y2="${yHold.toFixed(1)}" stroke="var(--red)" stroke-width="1.2" stroke-dasharray="4 3"/>
     <text x="${padL + plotW - 4}" y="${(yHold - 3).toFixed(1)}" text-anchor="end" fill="var(--red)" font-size="${isCompact ? 8.1 : 9}" font-weight="800">${esc(windHoldLbl)}</text>
@@ -732,8 +739,10 @@ export function renderForecastChart(hours = [], opts = {}) {
           <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="${fSm}">${lbl}</text>`;
       })
       .join('')}
-    <path d="${windArea}" fill="var(--purple)" opacity="0.18"/>
-    <path d="${windLine}" fill="none" stroke="var(--purple)" stroke-width="1.9" stroke-linejoin="round"/>
+    <path d="${sustArea}" fill="var(--accent)" opacity="0.12"/>
+    <path d="${windBandArea}" fill="var(--purple)" opacity="0.22"/>
+    <path d="${sustLine}" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linejoin="round"/>
+    <path d="${windLine}" fill="none" stroke="var(--purple)" stroke-width="1.6" stroke-dasharray="3 2" stroke-linejoin="round"/>
 
     ${cursorMarkup}
     ${hitRects.join('')}
@@ -750,7 +759,7 @@ export function renderForecastChart(hours = [], opts = {}) {
  */
 export function renderHistoryCharts(seriesList = [], opts = {}) {
   const {
-    lookbackHours = 48,
+    lookbackHours = 168,
     selectedTs = null,
     focusStationId = null,
     focusCycle = null,
@@ -769,13 +778,13 @@ export function renderHistoryCharts(seriesList = [], opts = {}) {
   const padR = isCompact ? 48 : 118;
   const plotW = W - padL - padR;
 
-  const p1Top = 28;
+  const p1Top = 26;
   const p1H = isCompact ? 76 : 86;
-  const p2Top = p1Top + p1H + 24;
+  const p2Top = p1Top + p1H + 28;
   const p2H = isCompact ? 74 : 86;
-  const p3Top = p2Top + p2H + 24;
+  const p3Top = p2Top + p2H + 28;
   const p3H = isCompact ? 76 : 86;
-  const p4Top = p3Top + p3H + 24;
+  const p4Top = p3Top + p3H + 28;
   const p4H = isCompact ? 62 : 72;
   const H = p4Top + p4H + 26;
 
@@ -844,15 +853,15 @@ export function renderHistoryCharts(seriesList = [], opts = {}) {
       const cLbl = focusCycle.buried
         ? isCompact
           ? 'BURIED'
-          : 'REFREEZE → BURIED'
+          : 'CRUST BURIED'
         : isCompact
           ? '⚠ CRUST'
           : '⚠ EXPOSED CRUST';
-      const cw = isCompact ? 56 : 114;
+      const cw = isCompact ? 56 : 108;
       const cpx = Math.max(rpx + rw + 4, Math.min(padL + plotW - cw - 2, cx1 + 3));
       if (cpx + cw <= padL + plotW + 2) {
-        hazardPillsSvg += `<rect x="${cpx.toFixed(1)}" y="${p1Top + 3}" width="${cw}" height="15" rx="4" fill="var(--red)"/>
-          <text x="${(cpx + cw / 2).toFixed(1)}" y="${p1Top + 13.5}" text-anchor="middle" fill="#ffffff" font-size="${isCompact ? 7.8 : 8.8}" font-weight="800">${esc(cLbl)}</text>`;
+        hazardPillsSvg += `<rect x="${cpx.toFixed(1)}" y="${p1Top + 3}" width="${cw}" height="15" rx="4" fill="${focusCycle.buried ? 'var(--accent)' : 'var(--red)'}"/>
+          <text x="${(cpx + cw / 2).toFixed(1)}" y="${p1Top + 13.5}" text-anchor="middle" fill="${focusCycle.buried ? 'var(--accent-ink)' : '#ffffff'}" font-size="${isCompact ? 7.8 : 8.8}" font-weight="800">${esc(cLbl)}</text>`;
       }
     }
   }
@@ -1064,8 +1073,8 @@ export function renderHistoryCharts(seriesList = [], opts = {}) {
   const fSm = isCompact ? 9.1 : 10;
   const fTitle = isCompact ? 9.7 : 10.8;
   const p2Title = hasAnyDepth
-    ? `2. Snowpack Depth (${unitSystem === 'metric' ? 'cm' : 'in'}) · Direct Station Labels`
-    : `2. Cumulative Storm Snowfall (${unitSystem === 'metric' ? 'cm' : 'in'}) · SNOTEL Depth Offline`;
+    ? `Snowpack Depth (${unitSystem === 'metric' ? 'cm' : 'in'}) · Direct Station Labels`
+    : `Cumulative Storm Snowfall (${unitSystem === 'metric' ? 'cm' : 'in'}) · SNOTEL Depth Offline`;
   const focusShort = focusSt.spotId === 'stevens' ? 'Stevens' : focusSt.spotId === 'snoqualmie' ? 'Snoqualmie' : 'XC';
 
   const unifiedSvg = `<svg class="svg-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Synchronized 4-Panel Alpine History Meteogram">
@@ -1094,7 +1103,7 @@ export function renderHistoryCharts(seriesList = [], opts = {}) {
       .join('')}
 
     <!-- PANEL 1: Hourly Precip -->
-    <text x="${padL}" y="${p1Top - 6}" fill="var(--text)" font-size="${fTitle}" font-weight="800">1. Hourly Precip (${esc(focusSt.shortName)}) · Dedicated Rate Scale</text>
+    <text x="2" y="${p1Top - 8}" fill="var(--text)" font-size="${fTitle}" font-weight="800">Hourly Precip (${esc(focusSt.shortName)}) · Dedicated Rate Scale</text>
     ${[0, maxSnowR / 2, maxSnowR]
       .map((v) => {
         const y = yP(v);
@@ -1106,7 +1115,7 @@ export function renderHistoryCharts(seriesList = [], opts = {}) {
     ${hazardPillsSvg}
 
     <!-- PANEL 2: Snowpack Depth / Cumulative Snowfall -->
-    <text x="${padL}" y="${p2Top - 6}" fill="var(--text)" font-size="${fTitle}" font-weight="800">${esc(p2Title)}</text>
+    <text x="2" y="${p2Top - 8}" fill="var(--text)" font-size="${fTitle}" font-weight="800">${esc(p2Title)}</text>
     ${[minD, Math.round((minD + maxD) / 2), maxD]
       .map((v) => {
         const y = yD(v);
@@ -1118,7 +1127,7 @@ export function renderHistoryCharts(seriesList = [], opts = {}) {
     ${endLabelsSvg}
 
     <!-- PANEL 3: Air Temperature Dual-Zone 32°F Pivot -->
-    <text x="${padL}" y="${p3Top - 6}" fill="var(--text)" font-size="${fTitle}" font-weight="800">3. Air Temp · Orange Above ${unitSystem === 'metric' ? '0°C' : '32°F'} / Blue Below Freezing</text>
+    <text x="2" y="${p3Top - 8}" fill="var(--text)" font-size="${fTitle}" font-weight="800">Air Temp · Orange Above ${unitSystem === 'metric' ? '0°C' : '32°F'} / Blue Below Freezing</text>
     ${[minT, 32, maxT]
       .map((v) => {
         const y = yT(v);
@@ -1134,7 +1143,7 @@ export function renderHistoryCharts(seriesList = [], opts = {}) {
     ${lastTempLbl}
 
     <!-- PANEL 4: Wind Speed -> Gust Band -->
-    <text x="${padL}" y="${p4Top - 6}" fill="var(--text)" font-size="${fTitle}" font-weight="800">4. Sustained → Gust Band (${esc(focusShort)}) · ${unitSystem === 'metric' ? '56+ km/h' : '35+ mph'} Lift Hold</text>
+    <text x="2" y="${p4Top - 8}" fill="var(--text)" font-size="${fTitle}" font-weight="800">Sustained → Gust Band (${esc(focusShort)}) · ${unitSystem === 'metric' ? '56+ km/h' : '35+ mph'} Lift Hold</text>
     <rect x="${padL}" y="${p4Top}" width="${plotW}" height="${Math.max(2, yHold - p4Top).toFixed(1)}" fill="var(--red)" opacity="0.14"/>
     <line x1="${padL}" y1="${yHold.toFixed(1)}" x2="${padL + plotW}" y2="${yHold.toFixed(1)}" stroke="var(--red)" stroke-width="1.2" stroke-dasharray="4 3"/>
     <text x="${padL + plotW - 4}" y="${(yHold - 3).toFixed(1)}" text-anchor="end" fill="var(--red)" font-size="${isCompact ? 8.1 : 9}" font-weight="800">${unitSystem === 'metric' ? '56 km/h Hold' : '35 mph Hold'}</text>
@@ -1158,7 +1167,7 @@ export function renderHistoryCharts(seriesList = [], opts = {}) {
 /**
  * Interactive Kirkland -> US-2 / I-90 Driving Corridor Route Map SVG.
  */
-export function renderDriveRouteMap(routes = {}, selectedDestId = 'stevens') {
+export function renderDriveRouteMap(routes = {}, selectedDestId = 'snoqualmie') {
   const W = 640;
   const H = 272;
   const minLon = -122.32;

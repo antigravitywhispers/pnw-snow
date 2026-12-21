@@ -3,8 +3,8 @@ import { fetchWithTimeout, jsonResponse, withEdgeCache, round1 } from './_lib.js
 const KIRKLAND = { lat: 47.6769, lon: -122.2087 };
 
 const DESTINATIONS = [
-  { id: 'stevens', name: 'Stevens Pass', corridor: 'US-2', lat: 47.7448, lon: -121.089, baseMin: 100, baseMi: 71 },
   { id: 'snoqualmie', name: 'Summit at Snoqualmie', corridor: 'I-90', lat: 47.4204, lon: -121.4138, baseMin: 56, baseMi: 51 },
+  { id: 'stevens', name: 'Stevens Pass', corridor: 'US-2', lat: 47.7448, lon: -121.089, baseMin: 100, baseMi: 71 },
   { id: 'hyak', name: 'Hyak Sno-Park', corridor: 'I-90', lat: 47.3924, lon: -121.391, baseMin: 59, baseMi: 54 },
   { id: 'crystal_springs', name: 'Crystal Springs / Erling Stordahl', corridor: 'I-90', lat: 47.3073, lon: -121.3186, baseMin: 66, baseMi: 60 },
   { id: 'cabin_creek', name: 'Cabin Creek Sno-Park', corridor: 'I-90', lat: 47.2965, lon: -121.2886, baseMin: 68, baseMi: 63 },
@@ -115,10 +115,10 @@ export function parseWsdotCamsAndWeather(camsJson, wxJson) {
   }
   const sortCams = (arr) => arr.sort((a, b) => a.priority - b.priority || a.title.localeCompare(b.title));
   // Balance corridors explicitly so alphabetical I-90 sorting never starves US-2 Stevens Pass cams
-  const us2Cams = sortCams(cams.filter((c) => c.corridor === 'US-2')).slice(0, 4);
   const i90SnoqCams = sortCams(cams.filter((c) => c.spotId === 'snoqualmie')).slice(0, 5);
+  const us2Cams = sortCams(cams.filter((c) => c.corridor === 'US-2')).slice(0, 4);
   const i90XcCams = sortCams(cams.filter((c) => c.spotId === 'cabin_creek' || c.spotId === 'hyak')).slice(0, 5);
-  const balancedCams = [...us2Cams, ...i90SnoqCams, ...i90XcCams];
+  const balancedCams = [...i90SnoqCams, ...us2Cams, ...i90XcCams];
 
   const weatherStations = (wxJson?.features || [])
     .map((f) => {

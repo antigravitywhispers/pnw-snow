@@ -228,13 +228,13 @@ def main():
           localStorage.setItem('pnw_snow_cache_v1', JSON.stringify({
             version: 1,
             savedAtMs: Date.now() - 5 * 60 * 1000,
-            data: { resorts: { fetchedAtIso: new Date().toISOString(), resorts: { stevens: { id: 'stevens', name: 'Stevens Pass', resortStatus: 'Open', snow24In: 14, baseDepthIn: 58, liftsOpen: 10, liftsTotal: 14, runsOpen: 44, runsTotal: 57 } }, cams: { stevens: [], snoqualmie: [] }, nwac: {}, alerts: { stevens: [], snoqualmie: [] } } }
+            data: { resorts: { fetchedAtIso: new Date().toISOString(), resorts: { snoqualmie: { id: 'snoqualmie', name: 'Summit at Snoqualmie', resortStatus: 'Open', snow24In: 12, baseDepthIn: 34, liftsOpen: 5, liftsTotal: 6, runsOpen: 7, runsTotal: 9 }, stevens: { id: 'stevens', name: 'Stevens Pass', resortStatus: 'Open', snow24In: 14, baseDepthIn: 58, liftsOpen: 10, liftsTotal: 14, runsOpen: 44, runsTotal: 57 } }, cams: { stevens: [], snoqualmie: [] }, nwac: {}, alerts: { snoqualmie: [], stevens: [] } } }
           }));
         """)
         client.cmd("WebDriver:Navigate", {"url": f"http://127.0.0.1:{http_port}/"})
         time.sleep(0.3)
-        fresh_check = js("return { text: document.body.innerText.slice(0, 1200) };")
-        assert "Cached (5m ago)" in fresh_check["text"] or "Stevens Pass" in fresh_check["text"], f"Fresh 5m cache did not hydrate: {fresh_check['text'][:300]}"
+        fresh_check = js("return { text: document.body.innerText.slice(0, 2000) };")
+        assert "Cached (5m ago)" in fresh_check["text"] or "Summit at Snoqualmie" in fresh_check["text"], f"Fresh 5m cache did not hydrate: {fresh_check['text'][:300]}"
         js("localStorage.removeItem('pnw_snow_cache_v1');")
         print("Stage 2b 30m SWR Client Cache (fresh hydrate + >30m purge): PASSED")
 

@@ -1450,81 +1450,112 @@ a:hover {
 }
 
 /* =========================================================================
-   UPGRADED HISTORY: STATION FOCUS CARDS, CRUST BANNER & SNAPSHOT STRIP
+   UPGRADED HISTORY: COMPACT STATION STRIP, CRUST BANNER & SNAPSHOT STRIP
    ========================================================================= */
-.station-grid {
-  display: grid;
-  grid-template-columns: 1fr;
+.hist-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
-.st-card {
+.hist-header .card-title {
+  margin: 0;
+}
+
+.hist-lookbacks {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.hist-lookbacks .chip-btn {
+  padding: 4px 9px;
+  font-size: 0.74rem;
+}
+
+.station-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.st-pill {
   background: var(--surface-2);
   border: 1.5px solid var(--border);
-  border-radius: 11px;
-  padding: 9px 11px;
+  border-radius: 10px;
+  padding: 6px 8px;
   cursor: pointer;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  text-align: left;
+  color: inherit;
+  font-family: inherit;
 }
 
-.st-card.active {
+.st-pill.active {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
   background: var(--surface);
 }
 
-.st-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 6px;
-}
-
-.st-name {
+.st-pill-name {
   font-weight: 800;
-  font-size: 0.88rem;
+  font-size: 0.78rem;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .st-dot {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   display: inline-block;
   flex-shrink: 0;
 }
 
-.st-metrics {
-  font-size: 0.85rem;
+.st-pill-metrics {
+  font-size: 0.76rem;
   font-weight: 800;
-  margin-top: 3px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.st-meta {
-  font-size: 0.72rem;
-  color: var(--muted);
-  margin-top: 3px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+.st-pill-status {
+  font-size: 0.66rem;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+
+.st-pill-status.green { color: var(--green); }
+.st-pill-status.yellow { color: var(--yellow); }
+.st-pill-status.orange { color: var(--orange); }
+.st-pill-status.red { color: var(--red); }
 
 .diag-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  margin-bottom: 10px;
-  font-size: 0.8rem;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  margin-bottom: 8px;
+  font-size: 0.76rem;
+  line-height: 1.35;
   border: 1.5px solid var(--orange);
   background: var(--orange-bg);
 }
@@ -1572,12 +1603,19 @@ a:hover {
   .day-range-lbl { display: none; }
   .frz-pill { font-size: 0.57rem; padding: 2px 1px; }
   .day-disc { font-size: 0.58rem; }
+  .st-pill { padding: 5px 6px; }
+  .st-pill-name { font-size: 0.72rem; gap: 4px; }
+  .st-pill-metrics { font-size: 0.7rem; }
+  .st-pill-status { font-size: 0.61rem; }
 }
 
 /* Responsive Desktop Layout */
 @media (min-width: 720px) {
-  .station-grid {
-    grid-template-columns: repeat(3, 1fr);
+  .station-strip {
+    gap: 8px;
+  }
+  .st-pill {
+    padding: 7px 10px;
   }
   .opt-b-grid {
     grid-template-columns: repeat(3, 1fr);

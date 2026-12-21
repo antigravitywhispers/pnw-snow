@@ -8,6 +8,30 @@ export const ORIGIN_KIRKLAND = {
 
 export const SPOTS = [
   {
+    id: 'snoqualmie',
+    name: 'Summit at Snoqualmie',
+    shortName: 'Snoqualmie',
+    type: 'resort',
+    corridor: 'I-90',
+    lat: 47.4204,
+    lon: -121.4138,
+    baseElevFt: 3000,
+    summitElevFt: 5420, // Alpental summit (Summit West/Central top ~3865 ft)
+    forecastElevM: 945, // ~3100 ft base
+    snotelId: '672:WA:SNTL',
+    nwacZone: 'Snoqualmie Pass',
+    passName: 'Snoqualmie Off-Peak Pass',
+    baselineDriveMin: 56,
+    baselineDistMi: 51,
+    links: {
+      report: 'https://www.summitatsnoqualmie.com/mountain-report#webcams',
+      hours: 'https://www.summitatsnoqualmie.com/hours?location=summitWest',
+      wsdot: 'https://wsdot.com/travel/real-time/mountainpasses/snoqualmie',
+      reddit: 'https://www.reddit.com/r/SummitAtSnoqualmie/',
+      googleWeather: 'https://www.google.com/search?q=snoqualmie+pass+weather',
+    },
+  },
+  {
     id: 'stevens',
     name: 'Stevens Pass',
     shortName: 'Stevens',
@@ -30,30 +54,6 @@ export const SPOTS = [
       wsdot: 'https://wsdot.com/travel/real-time/mountainpasses/stevens',
       reddit: 'https://www.reddit.com/r/stevenspass/new/',
       googleWeather: 'https://www.google.com/search?q=stevens+pass+weather',
-    },
-  },
-  {
-    id: 'snoqualmie',
-    name: 'Summit at Snoqualmie',
-    shortName: 'Snoqualmie',
-    type: 'resort',
-    corridor: 'I-90',
-    lat: 47.4204,
-    lon: -121.4138,
-    baseElevFt: 3000,
-    summitElevFt: 5420, // Alpental summit (Summit West/Central top ~3865 ft)
-    forecastElevM: 945, // ~3100 ft base
-    snotelId: '672:WA:SNTL',
-    nwacZone: 'Snoqualmie Pass',
-    passName: 'Snoqualmie Off-Peak Pass',
-    baselineDriveMin: 56,
-    baselineDistMi: 51,
-    links: {
-      report: 'https://www.summitatsnoqualmie.com/mountain-report#webcams',
-      hours: 'https://www.summitatsnoqualmie.com/hours?location=summitWest',
-      wsdot: 'https://wsdot.com/travel/real-time/mountainpasses/snoqualmie',
-      reddit: 'https://www.reddit.com/r/SummitAtSnoqualmie/',
-      googleWeather: 'https://www.google.com/search?q=snoqualmie+pass+weather',
     },
   },
   {
@@ -1101,6 +1101,8 @@ export function findForecastWindows(hours = [], baseElevFt = 3000) {
           peakSnowIn: snow,
           totalSnowIn: snow,
           minTempF: h.tempF,
+          windSumMph: Number(h.windMph) || 0,
+          windCount: h.windMph != null ? 1 : 0,
           maxWindMph: h.windGustMph || 0,
         };
       } else {
@@ -1112,6 +1114,10 @@ export function findForecastWindows(hours = [], baseElevFt = 3000) {
         }
         if (h.tempF != null && (current.minTempF == null || h.tempF < current.minTempF)) {
           current.minTempF = h.tempF;
+        }
+        if (h.windMph != null) {
+          current.windSumMph += Number(h.windMph) || 0;
+          current.windCount += 1;
         }
         if ((h.windGustMph || 0) > current.maxWindMph) {
           current.maxWindMph = h.windGustMph || 0;
@@ -1131,6 +1137,7 @@ export function findForecastWindows(hours = [], baseElevFt = 3000) {
   return windows.slice(0, 4).map((w, idx) => ({
     id: `S${idx + 1}`,
     ...w,
+    avgWindMph: w.windCount ? Math.round((w.windSumMph / w.windCount) * 10) / 10 : null,
     totalSnowIn: Math.round(w.totalSnowIn * 10) / 10,
     startIso: hours[w.startIndex].timeIso,
     endIso: hours[w.endIndex].timeIso,
@@ -1230,7 +1237,28 @@ export function fmtElev(ft, unitSystem = 'imperial') {
 }
 
 export const CLIENT_CACHE_TTL_MS = 30 * 60 * 1000; // Strictly 30-minute SWR client cache ceiling
+export const ALERTS_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4-hour client cache TTL for NWS weather alerts
 export const CLIENT_CACHE_VERSION = 1;
+
+/**
+ * Validate a persisted 4-hour weather alerts cache payload.
+ */
+export function readValidAlertsCache(raw, nowMs = Date.now()) {
+  if (!raw) return { valid: false, expired: false, data: null };
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!parsed || parsed.version !== CLIENT_CACHE_VERSION || typeof parsed.savedAtMs !== 'number' || !parsed.data?.alerts) {
+      return { valid: false, expired: true, data: null };
+    }
+    const ageMs = nowMs - parsed.savedAtMs;
+    if (ageMs < 0 || ageMs > ALERTS_CACHE_TTL_MS) {
+      return { valid: false, expired: true, data: null, ageMs };
+    }
+    return { valid: true, expired: false, data: parsed.data, savedAtMs: parsed.savedAtMs, ageMs };
+  } catch {
+    return { valid: false, expired: true, data: null };
+  }
+}
 
 /**
  * Validate a persisted client localStorage cache payload.
@@ -1401,6 +1429,7 @@ export function analyzeRainFreezeCycle(points = [], nowMs = Date.now(), lookback
 
   if (rainStartTs == null || (totalRainIn < 0.08 && rainHours < 2)) {
     const cleanVerdict = totalSnowIn >= 6 ? `✓ Powder Build (+${totalSnowIn}")` : totalSnowIn >= 1.5 ? `✓ Clean Snow (+${totalSnowIn}")` : '✓ Clean Snowpack';
+    const shortVerdict = totalSnowIn >= 1.5 ? `✓ +${totalSnowIn}" clean` : '✓ Clean snow';
     return {
       state: 'clean',
       buried: true,
@@ -1416,11 +1445,12 @@ export function analyzeRainFreezeCycle(points = [], nowMs = Date.now(), lookback
       deltaDepthIn,
       latestTempF,
       verdict: cleanVerdict,
+      shortVerdict,
       verdictCls: 'green',
       diagnosis:
         totalSnowIn >= 1
-          ? `Clean snow accumulation over the past ${lookbackHours}h (+${totalSnowIn}" snow, ${totalRainIn.toFixed(2)}" rain, peak ${maxGustMph} mph gusts) — no rain-then-freeze crust detected.`
-          : `Dry, stable window over the past ${lookbackHours}h (${totalRainIn.toFixed(2)}" rain, peak ${maxGustMph} mph gusts) — no rain-then-freeze crust cycle detected.`,
+          ? `Clean snow accumulation over the past ${lookbackHours >= 168 ? '7d' : `${lookbackHours}h`} (+${totalSnowIn}" snow, ${totalRainIn.toFixed(2)}" rain, peak ${maxGustMph} mph gusts) — no rain-then-freeze crust detected.`
+          : `Dry, stable window over the past ${lookbackHours >= 168 ? '7d' : `${lookbackHours}h`} (${totalRainIn.toFixed(2)}" rain, peak ${maxGustMph} mph gusts) — no rain-then-freeze crust cycle detected.`,
     };
   }
 
@@ -1465,6 +1495,7 @@ export function analyzeRainFreezeCycle(points = [], nowMs = Date.now(), lookback
       deltaDepthIn,
       latestTempF,
       verdict: `⚠ Wet Rain (${totalRainIn.toFixed(2)}")`,
+      shortVerdict: `⚠ ${totalRainIn.toFixed(1)}" rain`,
       verdictCls: 'orange',
       diagnosis: `Wet rain pulse (${totalRainIn.toFixed(2)}" from ${fmtTimeShort(rainStartTs)}–${fmtTimeShort(rainEndTs)}, up to ${maxRainTempF != null ? Math.round(maxRainTempF) : '—'}°F) — temperatures stayed above freezing so snow is wet/slushy (watch for refreeze overnight).`,
     };
@@ -1489,8 +1520,9 @@ export function analyzeRainFreezeCycle(points = [], nowMs = Date.now(), lookback
       deltaDepthIn,
       latestTempF,
       verdict: `✓ Crust Buried (+${postFreezeSnowIn}")`,
+      shortVerdict: `✓ +${postFreezeSnowIn}" over crust`,
       verdictCls: 'green',
-      diagnosis: `Rain→Freeze Cycle Buried: ${totalRainIn.toFixed(2)}" rain (${fmtTimeShort(rainStartTs)}–${fmtTimeShort(rainEndTs)}) froze around ${fmtTimeShort(freezeUpTs)} (${minPostFreezeTempF != null ? Math.round(minPostFreezeTempF) : '—'}°F), then +${postFreezeSnowIn}" fresh snow buried the crust.`,
+      diagnosis: `Crust Buried: ${totalRainIn.toFixed(2)}" rain (${fmtTimeShort(rainStartTs)}–${fmtTimeShort(rainEndTs)}) froze around ${fmtTimeShort(freezeUpTs)} (${minPostFreezeTempF != null ? Math.round(minPostFreezeTempF) : '—'}°F), then +${postFreezeSnowIn}" of fresh snow fell on top to cover the icy crust.`,
     };
   }
 
@@ -1510,6 +1542,7 @@ export function analyzeRainFreezeCycle(points = [], nowMs = Date.now(), lookback
       deltaDepthIn,
       latestTempF,
       verdict: `! Thin Cover (+${postFreezeSnowIn}")`,
+      shortVerdict: `! +${postFreezeSnowIn}" thin cover`,
       verdictCls: 'yellow',
       diagnosis: `Rain→Freeze with Thin Cover: ${totalRainIn.toFixed(2)}" rain froze at ${fmtTimeShort(freezeUpTs)} (${minPostFreezeTempF != null ? Math.round(minPostFreezeTempF) : '—'}°F) followed by only +${postFreezeSnowIn}" fresh snow — skiable cushion with a firm crust underneath.`,
     };
@@ -1530,6 +1563,7 @@ export function analyzeRainFreezeCycle(points = [], nowMs = Date.now(), lookback
     deltaDepthIn,
     latestTempF,
     verdict: '⚠ Exposed Refreeze Crust',
+    shortVerdict: '⚠ Ice crust',
     verdictCls: 'red',
     diagnosis: `Exposed Rain→Freeze Crust: ${totalRainIn.toFixed(2)}" rain fell ${fmtTimeShort(rainStartTs)}–${fmtTimeShort(rainEndTs)}, froze hard at ${fmtTimeShort(freezeUpTs)} (${minPostFreezeTempF != null ? Math.round(minPostFreezeTempF) : '—'}°F), and only +${postFreezeSnowIn}" snow fell after — icy surface likely.`,
   };
