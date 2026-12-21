@@ -4,6 +4,7 @@ import {
   SPOTS,
   ORIGIN_KIRKLAND,
   classifyPrecipHour,
+  classifyDriveEta,
   describeFreezeVsTerrain,
   fmtSnow,
   fmtDepth,
@@ -1198,8 +1199,9 @@ export function renderDriveRouteMap(routes = {}, selectedDestId = 'snoqualmie') 
     const [x, y] = proj(s.lon, s.lat);
     const r = routes[s.id];
     const eta = r ? `${r.durationMin}m` : `${s.baselineDriveMin}m`;
+    const etaInfo = classifyDriveEta(r, s.baselineDriveMin);
     const label = `${s.shortName} · ${eta}`;
-    const w = Math.max(96, label.length * 6.4 + 20);
+    const w = Math.max(106, label.length * 6.4 + 30);
     const initOffsetY = s.id === 'snoqualmie' ? -24 : s.id === 'hyak' ? 24 : s.id === 'crystal_springs' ? -18 : s.id === 'cabin_creek' ? 24 : -22;
     const initOffsetX = s.id === 'stevens' ? -44 : s.id === 'hyak' ? -52 : s.id === 'crystal_springs' ? 42 : 0;
     return {
@@ -1211,6 +1213,7 @@ export function renderDriveRouteMap(routes = {}, selectedDestId = 'snoqualmie') 
       w,
       h: 22,
       label,
+      etaColor: etaInfo.color,
     };
   });
 
@@ -1251,12 +1254,14 @@ export function renderDriveRouteMap(routes = {}, selectedDestId = 'snoqualmie') 
 
   const pins = pinNodes.map((n) => {
     const active = n.s.id === selectedDestId;
+    const leftX = n.lx - n.w / 2;
     return `<g class="drive-pin" data-drive-dest="${esc(n.s.id)}" tabindex="0" role="button">
       <line x1="${n.x.toFixed(1)}" y1="${n.y.toFixed(1)}" x2="${n.lx.toFixed(1)}" y2="${n.ly.toFixed(1)}" stroke="var(--border)" stroke-width="1.3"/>
-      <circle cx="${n.x.toFixed(1)}" cy="${n.y.toFixed(1)}" r="${active ? 6 : 4.2}" fill="${active ? 'var(--accent)' : '#0f172a'}" stroke="var(--surface)" stroke-width="2"/>
-      <rect x="${(n.lx - n.w / 2).toFixed(1)}" y="${(n.ly - n.h / 2).toFixed(1)}" width="${n.w.toFixed(1)}" height="${n.h}" rx="11"
-        fill="${active ? 'var(--accent)' : 'var(--surface)'}" stroke="${active ? 'var(--accent)' : 'var(--border)'}" stroke-width="1.5"/>
-      <text x="${n.lx.toFixed(1)}" y="${(n.ly + 3.5).toFixed(1)}" text-anchor="middle"
+      <circle cx="${n.x.toFixed(1)}" cy="${n.y.toFixed(1)}" r="${active ? 6 : 4.4}" fill="${n.etaColor}" stroke="var(--surface)" stroke-width="2"/>
+      <rect x="${leftX.toFixed(1)}" y="${(n.ly - n.h / 2).toFixed(1)}" width="${n.w.toFixed(1)}" height="${n.h}" rx="11"
+        fill="${active ? 'var(--accent)' : 'var(--surface)'}" stroke="${active ? 'var(--accent)' : n.etaColor}" stroke-width="1.6"/>
+      <circle cx="${(leftX + 10.5).toFixed(1)}" cy="${n.ly.toFixed(1)}" r="3.6" fill="${n.etaColor}" ${active ? 'stroke="var(--surface)" stroke-width="1.3"' : ''}/>
+      <text x="${(n.lx + 5).toFixed(1)}" y="${(n.ly + 3.5).toFixed(1)}" text-anchor="middle"
         fill="${active ? 'var(--accent-ink)' : 'var(--text)'}" font-size="10" font-weight="700">
         ${esc(n.label)}
       </text>

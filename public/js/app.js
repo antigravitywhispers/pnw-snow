@@ -8,6 +8,7 @@ import {
   evaluateXcGrooming,
   recommendDiscipline,
   evaluateDriveStatus,
+  classifyDriveEta,
   evaluateTravelWindowHazards,
   buildWeeklyPlan,
   findForecastWindows,
@@ -452,6 +453,7 @@ function buildSpotSnapshot(spot) {
     spot.corridor === 'US-2' ? alertsMap.stevens : alertsMap.snoqualmie
   );
 
+  const driveEta = classifyDriveEta(driveRoute, spot.baselineDriveMin);
   const next12hSnow = (futureHours.length ? futureHours : fc?.hours || [])
     .slice(0, 12)
     .reduce((acc, h) => acc + (Number(h.snowfallIn) || 0), 0);
@@ -475,6 +477,7 @@ function buildSpotSnapshot(spot) {
     closure,
     driveRoute,
     driveStatus,
+    driveEta,
     next12hSnow: Math.round(next12hSnow * 10) / 10,
     updatedIso: resort?.updatedIso || snotel?.latest?.timeIso || state.data.resorts?.fetchedAtIso,
   };
@@ -713,7 +716,10 @@ function renderNowTab() {
             </div>
             <div class="pass-box">
               <div class="small muted">Drive &amp; US-2 Restrictions</div>
-              <div style="font-weight:800">${stevensSnap.driveRoute ? `${stevensSnap.driveRoute.durationMin} min` : `${stevensSnap.baselineDriveMin} min`} · ${esc(stevensSnap.driveStatus.badge)}</div>
+              <div style="font-weight:800;display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px">
+                <span class="eta-pill ${esc(stevensSnap.driveEta.etaCls)}" title="${esc(stevensSnap.driveEta.title)}">${stevensSnap.driveRoute ? `${stevensSnap.driveRoute.durationMin} min` : `${stevensSnap.baselineDriveMin} min`}</span>
+                <span class="small">${esc(stevensSnap.driveStatus.badge)}</span>
+              </div>
               <div class="small muted">${nwacZone ? `NWAC ${esc(nwacZone.zone)}: ${esc(nwacZone.danger.toUpperCase())}` : 'Check NWAC before venturing off-piste'}</div>
             </div>
           </div>
@@ -804,7 +810,10 @@ function renderNowTab() {
             </div>
             <div class="pass-box">
               <div class="small muted">Drive &amp; I-90 Restrictions</div>
-              <div style="font-weight:800">${snoqSnap.driveRoute ? `${snoqSnap.driveRoute.durationMin} min` : `${snoqSnap.baselineDriveMin} min`} · ${esc(snoqSnap.driveStatus.badge)}</div>
+              <div style="font-weight:800;display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px">
+                <span class="eta-pill ${esc(snoqSnap.driveEta.etaCls)}" title="${esc(snoqSnap.driveEta.title)}">${snoqSnap.driveRoute ? `${snoqSnap.driveRoute.durationMin} min` : `${snoqSnap.baselineDriveMin} min`}</span>
+                <span class="small">${esc(snoqSnap.driveStatus.badge)}</span>
+              </div>
               <div class="small muted">${nwacZone ? `NWAC ${esc(nwacZone.zone)}: ${esc(nwacZone.danger.toUpperCase())}` : 'Check NWAC before venturing off-piste'}</div>
             </div>
           </div>
@@ -891,7 +900,7 @@ function renderNowTab() {
               (s) => `<div class="pass-box">
                 <div style="display:flex;justify-content:space-between;gap:6px;align-items:center">
                   <strong>${esc(s.shortName)}</strong>
-                  <span class="small muted">${s.driveRoute ? `${s.driveRoute.durationMin}m` : `${s.baselineDriveMin}m`}</span>
+                  <span class="eta-pill eta-sm ${esc(s.driveEta.etaCls)}" title="${esc(s.driveEta.title)}">${s.driveRoute ? `${s.driveRoute.durationMin}m` : `${s.baselineDriveMin}m`}</span>
                 </div>
                 <div style="font-weight:800;margin-top:3px">${esc(fmtSnow(s.snow24In, state.unitSystem))} <span class="small muted">24h</span> · ${esc(fmtDepth(s.baseDepthIn, state.unitSystem))} <span class="small muted">base</span></div>
                 <div class="small muted">Temp ${esc(fmtTemp(s.tempF, state.unitSystem))} · ${esc(s.driveStatus.badge)}</div>
@@ -1011,7 +1020,7 @@ function renderNowTab() {
                   <span class="status-glyph ${esc(st.cls)}" title="${esc(st.note)}" aria-label="${esc(st.note)}">${st.glyph}</span>
                   <div style="min-width:0">
                     <div class="opt-b-title">${esc(g.title)}</div>
-                    <div class="opt-b-sub">${esc(st.note)} · ${esc(fmtTemp(g.snap.tempF, state.unitSystem))} · ${esc(driveMin)}</div>
+                    <div class="opt-b-sub">${esc(st.note)} · ${esc(fmtTemp(g.snap.tempF, state.unitSystem))} · <span class="eta-inline ${esc(g.snap.driveEta.etaCls)}" title="${esc(g.snap.driveEta.title)}">${esc(driveMin)}</span></div>
                   </div>
                 </div>
                 ${renderSnowQualityChip(g.snap)}
@@ -2016,8 +2025,10 @@ function renderDriveTab() {
 
   const riskBadge = (risk) => (risk === 'high' ? 'red' : risk === 'moderate' ? 'yellow' : 'green');
 
+  const destEta = classifyDriveEta(destRoute, dest.baselineDriveMin);
+
   root.innerHTML = `
-    <!-- Vehicle Profile & Kirkland Live Drive Times -->
+    <!-- Kirkland Live Drive Times -->
     <div class="card">
       <div class="card-header">
         <div>
@@ -2029,24 +2040,35 @@ function renderDriveTab() {
         </span>
       </div>
 
+      <div class="legend-inline" style="margin-bottom:10px" aria-label="Drive time traffic color legend">
+        <span class="lg-item"><span class="eta-dot" style="background:var(--green)"></span>Normal</span>
+        <span class="lg-item"><span class="eta-dot" style="background:var(--yellow)"></span>Slower than usual</span>
+        <span class="lg-item"><span class="eta-dot" style="background:var(--red)"></span>Much slower</span>
+        <span class="lg-item"><span class="eta-dot" style="background:var(--muted)"></span>No traffic data</span>
+      </div>
+
       <div class="overview-grid" style="margin-bottom:12px">
         ${SPOTS.map((s) => {
           const r = drive.routes?.[s.id];
           const pStatus = s.corridor === 'US-2' ? stevensStatus : snoqStatus;
+          const eta = classifyDriveEta(r, s.baselineDriveMin);
           return `<article class="spot-tile ${s.id === dest.id ? 'selected' : ''}" data-drive-dest="${esc(s.id)}" tabindex="0" role="button">
             <div class="spot-tile-top">
               <div>
                 <div class="spot-name">${esc(s.shortName)}</div>
                 <div class="spot-meta">${esc(s.corridor)} · ${r?.distanceMi ?? s.baselineDistMi} mi</div>
               </div>
-              <strong>${r?.durationMin ?? s.baselineDriveMin}m</strong>
+              <span class="eta-pill ${esc(eta.etaCls)}" title="${esc(eta.title)}">${r?.durationMin ?? s.baselineDriveMin}m</span>
             </div>
             <div class="chip-row" style="margin-top:6px">
               ${
-                r?.trafficDelayMin > 3
-                  ? `<span class="badge badge-orange">+${r.trafficDelayMin}m delay</span>`
-                  : `<span class="badge badge-${esc(pStatus.level)}">${esc(pStatus.badge)}</span>`
+                eta.tier === 'nodata'
+                  ? `<span class="badge badge-neutral">No traffic data</span>`
+                  : eta.delayMin > 3
+                    ? `<span class="badge badge-${esc(eta.badgeCls)}">+${eta.delayMin}m traffic</span>`
+                    : ''
               }
+              <span class="badge badge-${esc(pStatus.level)}">${esc(pStatus.badge)}</span>
             </div>
           </article>`;
         }).join('')}
@@ -2056,8 +2078,10 @@ function renderDriveTab() {
       ${renderDriveRouteMap(drive.routes || {}, dest.id)}
 
       <div class="chip-row" style="margin-top:10px;justify-content:space-between">
-        <div class="small muted">
-          Selected: <strong>${esc(dest.name)}</strong> · ${destRoute?.durationMin ?? dest.baselineDriveMin} min (${destRoute?.distanceMi ?? dest.baselineDistMi} mi) · ${esc(destRoute?.source || '')}
+        <div class="small muted" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <span>Selected: <strong>${esc(dest.name)}</strong></span>
+          <span class="eta-pill eta-sm ${esc(destEta.etaCls)}" title="${esc(destEta.title)}">${destRoute?.durationMin ?? dest.baselineDriveMin} min · ${esc(destEta.label)}</span>
+          <span>(${destRoute?.distanceMi ?? dest.baselineDistMi} mi · ${esc(destRoute?.source || '')})</span>
         </div>
         <div class="chip-row">
           ${

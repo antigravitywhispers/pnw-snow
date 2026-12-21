@@ -1617,3 +1617,69 @@ export function describeFreezeVsTerrain(freezingLevelFt, baseElevFt, unitSystem 
     note: `Above Base (${fmtSigned(deltaFt)})`,
   };
 }
+
+/**
+ * Classify a route's drive time estimate into 4 traffic color tiers:
+ * - 'normal'      (green):  live traffic, <= 6m delay and <= +12% over baseline
+ * - 'slower'      (yellow): live traffic, 7-18m delay or +13%-30% slower than typical
+ * - 'much_slower' (red):    live traffic, > 18m delay or > +30% slower than typical
+ * - 'nodata'      (gray):   no live traffic data (OSRM / baseline estimate only)
+ */
+export function classifyDriveEta(route, baselineMin = 60) {
+  const base = Math.max(15, Number(baselineMin) || 60);
+  const mins = Number(route?.durationMin);
+  const hasLive = Boolean(route && route.isLiveTraffic && Number.isFinite(mins));
+
+  if (!hasLive) {
+    return {
+      tier: 'nodata',
+      badgeCls: 'neutral',
+      etaCls: 'eta-nodata',
+      color: 'var(--muted)',
+      label: 'No traffic data',
+      delayMin: null,
+      deltaBaselineMin: null,
+      title: 'Baseline estimate (no live traffic data)',
+    };
+  }
+
+  const trafficDelay = Math.max(0, Number(route.trafficDelayMin) || 0);
+  const deltaBaseline = Math.max(0, Math.round(mins - base));
+  const effectiveDelay = Math.max(trafficDelay, deltaBaseline);
+  const overPct = deltaBaseline / base;
+
+  if (effectiveDelay > 18 || overPct > 0.3) {
+    return {
+      tier: 'much_slower',
+      badgeCls: 'red',
+      etaCls: 'eta-much-slower',
+      color: 'var(--red)',
+      label: 'Much slower than usual',
+      delayMin: trafficDelay,
+      deltaBaselineMin: deltaBaseline,
+      title: `${mins} min live (${trafficDelay > 0 ? `+${trafficDelay}m traffic delay` : `+${deltaBaseline}m vs ~${base}m typical`})`,
+    };
+  }
+  if (effectiveDelay > 6 || overPct > 0.12) {
+    return {
+      tier: 'slower',
+      badgeCls: 'yellow',
+      etaCls: 'eta-slower',
+      color: 'var(--yellow)',
+      label: 'Slower than usual',
+      delayMin: trafficDelay,
+      deltaBaselineMin: deltaBaseline,
+      title: `${mins} min live (${trafficDelay > 0 ? `+${trafficDelay}m traffic delay` : `+${deltaBaseline}m vs ~${base}m typical`})`,
+    };
+  }
+  return {
+    tier: 'normal',
+    badgeCls: 'green',
+    etaCls: 'eta-normal',
+    color: 'var(--green)',
+    label: 'Normal drive time',
+    delayMin: trafficDelay,
+    deltaBaselineMin: deltaBaseline,
+    title: `${mins} min live (normal traffic vs ~${base}m typical)`,
+  };
+}
