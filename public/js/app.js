@@ -454,6 +454,11 @@ function buildSpotSnapshot(spot) {
   );
 
   const driveEta = classifyDriveEta(driveRoute, spot.baselineDriveMin);
+  const isResortOpen =
+    spot.type === 'resort' &&
+    Boolean(resort) &&
+    (String(resort.resortStatus || '').toLowerCase() === 'open' || (Number(resort.liftsOpen) || 0) > 0);
+  const closesAt = isResortOpen && resort?.closesAt ? resort.closesAt : null;
   const next12hSnow = (futureHours.length ? futureHours : fc?.hours || [])
     .slice(0, 12)
     .reduce((acc, h) => acc + (Number(h.snowfallIn) || 0), 0);
@@ -461,6 +466,8 @@ function buildSpotSnapshot(spot) {
   return {
     ...spot,
     resort,
+    isResortOpen,
+    closesAt,
     snotel,
     snow12In,
     snow24In,
@@ -695,6 +702,7 @@ function renderNowTab() {
             <div class="chip-row">
               <span class="badge badge-${esc(stevensSnap.pick.tier)}">Pick: ${esc(stevensSnap.pick.primary)}${stevensSnap.pick.secondary ? ` / ${esc(stevensSnap.pick.secondary)}` : ''}</span>
               ${stevensSnap.closure ? `<span class="badge badge-${esc(stevensSnap.closure.level)}">${esc(stevensSnap.closure.chipLabel)}</span>` : ''}
+              ${stevensSnap.closesAt ? `<span class="badge badge-neutral" data-resort-closes="stevens">Closes ${esc(stevensSnap.closesAt)}</span>` : ''}
             </div>
           </div>
 
@@ -789,6 +797,7 @@ function renderNowTab() {
             <div class="chip-row">
               <span class="badge badge-${esc(snoqSnap.pick.tier)}">Pick: ${esc(snoqSnap.pick.primary)}${snoqSnap.pick.secondary ? ` / ${esc(snoqSnap.pick.secondary)}` : ''}</span>
               ${snoqSnap.closure ? `<span class="badge badge-${esc(snoqSnap.closure.level)}">${esc(snoqSnap.closure.chipLabel)}</span>` : ''}
+              ${snoqSnap.closesAt ? `<span class="badge badge-neutral" data-resort-closes="snoqualmie">Closes ${esc(snoqSnap.closesAt)}</span>` : ''}
             </div>
           </div>
 
@@ -1020,7 +1029,7 @@ function renderNowTab() {
                   <span class="status-glyph ${esc(st.cls)}" title="${esc(st.note)}" aria-label="${esc(st.note)}">${st.glyph}</span>
                   <div style="min-width:0">
                     <div class="opt-b-title">${esc(g.title)}</div>
-                    <div class="opt-b-sub">${esc(st.note)} · ${esc(fmtTemp(g.snap.tempF, state.unitSystem))} · <span class="eta-inline ${esc(g.snap.driveEta.etaCls)}" title="${esc(g.snap.driveEta.title)}">${esc(driveMin)}</span></div>
+                    <div class="opt-b-sub">${esc(st.note)}${g.snap.closesAt ? ` · <span class="closes-inline" data-glance-closes="${esc(g.key)}">Closes ${esc(g.snap.closesAt)}</span>` : ''} · ${esc(fmtTemp(g.snap.tempF, state.unitSystem))} · <span class="eta-inline ${esc(g.snap.driveEta.etaCls)}" title="${esc(g.snap.driveEta.title)}">${esc(driveMin)}</span></div>
                   </div>
                 </div>
                 ${renderSnowQualityChip(g.snap)}
@@ -2036,7 +2045,7 @@ function renderDriveTab() {
           <p class="card-sub">Live corridor ETAs, active WSDOT road &amp; chain restrictions, and pass weather</p>
         </div>
         <span class="badge ${drive.liveTrafficEnabled ? 'badge-green' : 'badge-neutral'}">
-          ${drive.liveTrafficEnabled ? 'Live Traffic Active' : 'Baseline ETA + 1-Tap Maps'}
+          ${esc(drive.trafficProvider || (drive.liveTrafficEnabled ? 'Live Traffic Active' : 'Baseline ETA + 1-Tap Maps'))}
         </span>
       </div>
 
@@ -2154,6 +2163,34 @@ function renderDriveTab() {
                    <div class="small" style="margin-top:4px"><strong>Eastbound:</strong> ${esc(rep.eastbound || 'None')}</div>
                    <div class="small"><strong>Westbound:</strong> ${esc(rep.westbound || 'None')}</div>`
                 : '<div class="small muted">WSDOT pass details unavailable.</div>'
+            }
+            ${
+              title.startsWith('I-90') && drive.wsdotTravelTimes?.i90PassEb
+                ? (() => {
+                    const eb = drive.wsdotTravelTimes.i90PassEb;
+                    const wb = drive.wsdotTravelTimes.i90PassWb;
+                    const sensorCls = (s) => {
+                      const d = s.delayMin || 0;
+                      const pct = s.averageMin > 0 ? d / s.averageMin : 0;
+                      return d >= 18 || pct >= 0.35 ? 'eta-much-slower' : d >= 6 || pct >= 0.12 ? 'eta-slower' : 'eta-normal';
+                    };
+                    return `<div class="pass-box" style="margin-top:8px" data-wsdot-sensors="i90">
+                      <div class="small" style="font-weight:700;margin-bottom:4px">WSDOT Real-Time Pass Sensors (I-90)</div>
+                      <div class="small" style="display:flex;justify-content:space-between;gap:6px;align-items:center;flex-wrap:wrap">
+                        <span>North Bend → Ellensburg (EB):</span>
+                        <span class="eta-pill eta-sm ${sensorCls(eb)}">${eb.currentMin}m · avg ${eb.averageMin}m${eb.delayMin > 0 ? ` (+${eb.delayMin}m)` : ''}</span>
+                      </div>
+                      ${
+                        wb
+                          ? `<div class="small" style="display:flex;justify-content:space-between;gap:6px;align-items:center;flex-wrap:wrap;margin-top:4px">
+                              <span>Ellensburg → North Bend (WB):</span>
+                              <span class="eta-pill eta-sm ${sensorCls(wb)}">${wb.currentMin}m · avg ${wb.averageMin}m${wb.delayMin > 0 ? ` (+${wb.delayMin}m)` : ''}</span>
+                            </div>`
+                          : ''
+                      }
+                    </div>`;
+                  })()
+                : ''
             }
           </div>`
         )

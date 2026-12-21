@@ -157,6 +157,18 @@ export function getPacificOffsetMinutes(date) {
   return Math.round((asUtc - date.getTime()) / 60_000);
 }
 
+export function getPacificDateKey(dateInput = Date.now()) {
+  const date = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return `${map.year}-${map.month}-${map.day}`;
+}
+
 export function decodeHtmlEntities(str = '') {
   return String(str)
     .replace(/&nbsp;/gi, ' ')

@@ -34,10 +34,20 @@ import {
   parseStevensOnTheSnow,
   parseStevensBlogPosts,
   parseKongsbergersGrooming,
+  formatCloseTimeLabel,
+  parseSnoqualmieHoursForDate,
+  resolveStevensClosingTime,
 } from '../functions/api/resorts.js';
 import { sanitizeRedditCachePayload } from '../functions/api/intel/reddit-cache.js';
 import { parseNwsAlerts, ALERTS_TTL_SEC } from '../functions/api/alerts.js';
-import { parseWsdotPassReports, parseWsdotCamsAndWeather } from '../functions/api/drive.js';
+import {
+  parseWsdotPassReports,
+  parseWsdotCamsAndWeather,
+  parseWsdotTravelTimes,
+  applyWsdotCorridorBlend,
+  decodeGooglePolyline,
+  parseGoogleComputeRoutes,
+} from '../functions/api/drive.js';
 import { parseOpenMeteoForecast } from '../functions/api/forecast.js';
 import { isAllowedCamUrl, sniffImageContentType } from '../functions/api/cam-proxy.js';
 import {
@@ -705,6 +715,123 @@ export const TEST_CASES = [
       assertEqual(describeFreezeVsTerrain(2600, 4061).tier, 'cold', 'below base is cold/all-snow');
       assertEqual(describeFreezeVsTerrain(3180, 3000).tier, 'mix', 'near base is mix');
       assertEqual(describeFreezeVsTerrain(4800, 4061).tier, 'rain', 'well above base is rain');
+    },
+  },
+  {
+    // Verify WSDOT TravelTimes parsing/blending (both public and REST schemas) plus Google Maps Routes API v2 decoding.
+    name: 'drive parsers blend WSDOT I-90 sensors with TomTom and decode Google Routes API v2 responses',
+    async fn() {
+      // 1) WSDOT public GetTravelTimeInfo schema
+      const wsPub = parseWsdotTravelTimes([
+        { travelTimeID: 114, route: 'North Bend to Ellensburg (EB)', distance: 74.9, averageTime: 73, currentTime: 116, laneStatus: 'Open', timeUpdated: '2026-12-21T19:22:00Z' },
+        { travelTimeID: 115, route: 'Ellensburg to North Bend (WB)', distance: 78.56, averageTime: 73, currentTime: 114, laneStatus: 'Open', timeUpdated: '2026-12-21T19:22:00Z' },
+        { travelTimeID: 5, route: 'Bellevue to Issaquah', distance: 9.28, averageTime: 9, currentTime: 9, laneStatus: 'Open', timeUpdated: '2026-12-21T19:25:00Z' },
+      ]);
+      assertEqual(wsPub.i90PassEb.currentMin, 116);
+      assertEqual(wsPub.i90PassEb.delayMin, 43);
+      assertEqual(wsPub.i90PassWb.delayMin, 41);
+
+      // 2) WSDOT REST GetTravelTimesAsJson schema (/Date(...)/ timestamps)
+      const wsRest = parseWsdotTravelTimes([
+        { TravelTimeID: 114, Name: 'North Bend to Ellensburg (EB)', Distance: 74.9, AverageTime: 73, CurrentTime: 103, TimeUpdated: '/Date(1797880920000-0800)/' },
+      ]);
+      assertEqual(wsRest.i90PassEb.delayMin, 30);
+      assert(wsRest.i90PassEb.updatedIso.endsWith('Z'), 'parses WSDOT .NET /Date()/ timestamp');
+
+      // 3) Blend raises sparse TomTom ETA on I-90 storm (+43m pass -> +22m Snoqualmie share)
+      const snoqDest = { id: 'snoqualmie', corridor: 'I-90', baseMin: 48, passShare: 0.5 };
+      const ttSnoq = { spotId: 'snoqualmie', corridor: 'I-90', durationMin: 52, historicDurationMin: 49, trafficDelayMin: 3, provider: 'tomtom', source: 'TomTom Live Traffic', isLiveTraffic: true };
+      const blended = applyWsdotCorridorBlend(ttSnoq, snoqDest, wsPub);
+      assertEqual(blended.wsdotBlended, true, 'blends when WSDOT pass delay exceeds TomTom');
+      assertEqual(blended.trafficDelayMin, 22, '50% of 43m I-90 pass delay = 22m');
+      assertEqual(blended.durationMin, 71, '49m historic + 22m WSDOT pass delay = 71m');
+      assertEqual(blended.source, 'TomTom + WSDOT I-90 Sensors');
+
+      // 4) Clear day WSDOT sensors leave TomTom untouched; Google Maps provider untouched; US-2 untouched
+      const wsClear = parseWsdotTravelTimes([
+        { travelTimeID: 114, route: 'North Bend to Ellensburg (EB)', averageTime: 73, currentTime: 75, laneStatus: 'Open' },
+      ]);
+      const clearRes = applyWsdotCorridorBlend(ttSnoq, snoqDest, wsClear);
+      assertEqual(clearRes.durationMin, 52, 'minor <=4m WSDOT jitter does not alter TomTom');
+      assertEqual(clearRes.wsdotBlended, false);
+
+      const gRoute = { ...ttSnoq, provider: 'google', source: 'Google Maps Live Traffic' };
+      assertEqual(applyWsdotCorridorBlend(gRoute, snoqDest, wsPub).durationMin, 52, 'Google route is never overwritten by WSDOT blend');
+
+      const stDest = { id: 'stevens', corridor: 'US-2', baseMin: 80, passShare: 0 };
+      const ttSt = { ...ttSnoq, spotId: 'stevens', corridor: 'US-2', durationMin: 85 };
+      assertEqual(applyWsdotCorridorBlend(ttSt, stDest, wsPub).durationMin, 85, 'US-2 Stevens unaffected by I-90 sensors');
+
+      // 5) Google Maps Routes API v2 response parsing & polyline decoding
+      const poly = decodeGooglePolyline('_p~iF~ps|U_ulLnnqC_mqNvxq`@');
+      assertEqual(poly.length, 3, 'decodes standard Google encoded polyline');
+      assert(Math.abs(poly[0][1] - 38.5) < 0.01 && Math.abs(poly[0][0] - -120.2) < 0.01, 'first decoded point matches [lon, lat]');
+
+      const parsedG = parseGoogleComputeRoutes(
+        { routes: [{ duration: '4620s', staticDuration: '2880s', distanceMeters: 82560, polyline: { encodedPolyline: '_p~iF~ps|U_ulLnnqC' } }] },
+        { id: 'snoqualmie', name: 'Summit at Snoqualmie', corridor: 'I-90', lat: 47.4204, lon: -121.4138, baseMin: 48, baseMi: 51 },
+        'https://www.google.com/maps/dir/?api=1'
+      );
+      assertEqual(parsedG.durationMin, 77, '4620s -> 77m');
+      assertEqual(parsedG.historicDurationMin, 48, '2880s -> 48m');
+      assertEqual(parsedG.trafficDelayMin, 29, '77 - 48 = +29m delay');
+      assertEqual(parsedG.provider, 'google');
+    },
+  },
+  {
+    // Verify daily resort closing time extraction handles day-only, night-skiing, holiday exceptions, blog overrides, and closed states.
+    name: 'resort closing time parsers respect open/closed state, night skiing schedules, and holiday exceptions',
+    async fn() {
+      assertEqual(formatCloseTimeLabel('16:00'), '4 PM');
+      assertEqual(formatCloseTimeLabel('21:30'), '9:30 PM');
+      assertEqual(formatCloseTimeLabel('22:00'), '10 PM');
+      assertEqual(formatCloseTimeLabel('15:30'), '3:30 PM');
+      assertEqual(formatCloseTimeLabel(''), null);
+
+      // Snoqualmie calendar payload: tubingPark (open till 9 PM) must NEVER bleed into alpine ski closing time!
+      const snoqHoursPayload = [
+        {
+          name: 'tubingPark',
+          data: [{ date: '2026-12-21T00:00:00', data: { status: 'OPEN', openTime: '09:00', closeTime: '21:00', periodOfDay: 'NIGHT & DAY' } }],
+        },
+        {
+          name: 'summitWest',
+          data: [
+            { date: '2026-12-21T00:00:00', data: { status: 'ON-HOLD', openTime: '', closeTime: '', periodOfDay: '' } },
+            { date: '2026-12-22T00:00:00', data: { status: 'OPEN', openTime: '09:00', closeTime: '16:00', periodOfDay: 'DAY' } },
+            { date: '2026-12-26T00:00:00', data: { status: 'OPEN', openTime: '09:00', closeTime: '21:00', periodOfDay: 'NIGHT & DAY' } },
+          ],
+        },
+        {
+          name: 'summitCentral',
+          data: [
+            { date: '2026-12-26T00:00:00', data: { status: 'OPEN', openTime: '09:00', closeTime: '16:00', periodOfDay: 'DAY' } },
+            { date: '2026-12-28T00:00:00', data: { status: 'OPEN', openTime: '09:00', closeTime: '21:30', periodOfDay: 'NIGHT & DAY' } },
+          ],
+        },
+      ];
+      assertEqual(parseSnoqualmieHoursForDate(snoqHoursPayload, '2026-12-21').closesAt, null, 'on-hold ski area ignores tubing park hours');
+      assertEqual(parseSnoqualmieHoursForDate(snoqHoursPayload, '2026-12-22').closesAt, '4 PM', 'day-only date closes at 4 PM');
+      assertEqual(parseSnoqualmieHoursForDate(snoqHoursPayload, '2026-12-22').nightOpsToday, false);
+      const satSnoq = parseSnoqualmieHoursForDate(snoqHoursPayload, '2026-12-26');
+      assertEqual(satSnoq.closesAt, '9 PM', 'takes latest open alpine area closing time');
+      assertEqual(satSnoq.nightOpsToday, true);
+      assertEqual(parseSnoqualmieHoursForDate(snoqHoursPayload, '2026-12-28').closesAt, '9:30 PM');
+
+      // Stevens Pass official 2026/27 schedule + blog override
+      assertEqual(resolveStevensClosingTime('2026-12-21').closesAt, '4 PM', 'Monday has no night skiing -> 4 PM');
+      assertEqual(resolveStevensClosingTime('2026-12-22').closesAt, '4 PM', 'Tuesday has no night skiing -> 4 PM');
+      assertEqual(resolveStevensClosingTime('2026-12-23').closesAt, '10 PM', 'Wednesday night skiing -> 10 PM');
+      assertEqual(resolveStevensClosingTime('2026-12-24').closesAt, '4 PM', 'Christmas Eve Dec 24 no night skiing -> 4 PM');
+      assertEqual(resolveStevensClosingTime('2026-12-26').closesAt, '10 PM', 'Saturday night skiing -> 10 PM');
+      assertEqual(resolveStevensClosingTime('2027-03-21').closesAt, '4 PM', 'Sunday after Mar 14 night-ops season -> 4 PM');
+
+      // Same-day blog cancellation overrides scheduled night skiing
+      const cancelledBlog = [{ dateIso: '2026-12-26T16:00:00Z', title: 'Storm Update', text: 'Due to high winds there will be no night skiing tonight.' }];
+      assertEqual(resolveStevensClosingTime('2026-12-26', cancelledBlog).closesAt, '4 PM', 'fresh blog cancellation drops 10 PM -> 4 PM');
+      // Old blog post (>36h earlier) must NOT cancel a later night
+      const oldBlog = [{ dateIso: '2026-12-20T16:00:00Z', title: 'Old Update', text: 'No night skiing tonight.' }];
+      assertEqual(resolveStevensClosingTime('2026-12-26', oldBlog).closesAt, '10 PM', 'stale blog post does not cancel future night');
     },
   },
 ];

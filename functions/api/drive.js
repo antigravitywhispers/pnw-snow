@@ -3,12 +3,189 @@ import { fetchWithTimeout, jsonResponse, withEdgeCache, round1 } from './_lib.js
 const KIRKLAND = { lat: 47.6754, lon: -122.1963 };
 
 const DESTINATIONS = [
-  { id: 'snoqualmie', name: 'Summit at Snoqualmie', corridor: 'I-90', lat: 47.4204, lon: -121.4138, baseMin: 48, baseMi: 51 },
-  { id: 'stevens', name: 'Stevens Pass', corridor: 'US-2', lat: 47.7448, lon: -121.089, baseMin: 80, baseMi: 70 },
-  { id: 'hyak', name: 'Hyak Sno-Park', corridor: 'I-90', lat: 47.3924, lon: -121.391, baseMin: 50, baseMi: 53 },
-  { id: 'crystal_springs', name: 'Crystal Springs / Erling Stordahl', corridor: 'I-90', lat: 47.3073, lon: -121.3186, baseMin: 57, baseMi: 62 },
-  { id: 'cabin_creek', name: 'Cabin Creek Sno-Park', corridor: 'I-90', lat: 47.2965, lon: -121.2886, baseMin: 56, baseMi: 62 },
+  { id: 'snoqualmie', name: 'Summit at Snoqualmie', corridor: 'I-90', lat: 47.4204, lon: -121.4138, baseMin: 48, baseMi: 51, passShare: 0.5 },
+  { id: 'stevens', name: 'Stevens Pass', corridor: 'US-2', lat: 47.7448, lon: -121.089, baseMin: 80, baseMi: 70, passShare: 0 },
+  { id: 'hyak', name: 'Hyak Sno-Park', corridor: 'I-90', lat: 47.3924, lon: -121.391, baseMin: 50, baseMi: 53, passShare: 0.55 },
+  { id: 'crystal_springs', name: 'Crystal Springs / Erling Stordahl', corridor: 'I-90', lat: 47.3073, lon: -121.3186, baseMin: 57, baseMi: 62, passShare: 0.72 },
+  { id: 'cabin_creek', name: 'Cabin Creek Sno-Park', corridor: 'I-90', lat: 47.2965, lon: -121.2886, baseMin: 56, baseMi: 62, passShare: 0.75 },
 ];
+
+export function decodeGooglePolyline(encoded = '') {
+  if (!encoded || typeof encoded !== 'string') return [];
+  const pts = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+  while (index < encoded.length) {
+    let b;
+    let shift = 0;
+    let result = 0;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20 && index < encoded.length);
+    const dlat = result & 1 ? ~(result >> 1) : result >> 1;
+    lat += dlat;
+
+    shift = 0;
+    result = 0;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20 && index < encoded.length);
+    const dlng = result & 1 ? ~(result >> 1) : result >> 1;
+    lng += dlng;
+
+    pts.push([round1((lng / 1e5) * 1000) / 1000, round1((lat / 1e5) * 1000) / 1000]);
+  }
+  const step = Math.max(1, Math.floor(pts.length / 45));
+  return pts.filter((_, idx) => idx % step === 0 || idx === pts.length - 1);
+}
+
+export function parseGoogleComputeRoutes(payload, dest, googleMapsUrl) {
+  const route = payload?.routes?.[0];
+  if (!route) return null;
+  const parseSec = (v) => {
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    const m = String(v || '').match(/^(\d+(?:\.\d+)?)s$/);
+    return m ? Number(m[1]) : null;
+  };
+  const durSec = parseSec(route.duration);
+  if (durSec == null) return null;
+  const staticSec = parseSec(route.staticDuration);
+  const durationMin = Math.round(durSec / 60);
+  const historicDurationMin = staticSec != null ? Math.round(staticSec / 60) : null;
+  const trafficDelayMin =
+    historicDurationMin != null ? Math.max(0, durationMin - historicDurationMin) : 0;
+  const coords = decodeGooglePolyline(route.polyline?.encodedPolyline || '');
+  return {
+    spotId: dest.id,
+    name: dest.name,
+    corridor: dest.corridor,
+    durationMin,
+    historicDurationMin,
+    freeFlowDurationMin: historicDurationMin,
+    trafficDelayMin,
+    distanceMi: route.distanceMeters ? round1(route.distanceMeters / 1609.34) : dest.baseMi,
+    provider: 'google',
+    source: 'Google Maps Live Traffic',
+    isLiveTraffic: true,
+    coords: coords.length >= 2 ? coords : [[KIRKLAND.lon, KIRKLAND.lat], [dest.lon, dest.lat]],
+    googleMapsUrl,
+  };
+}
+
+function parseWsdotDotNetDate(val) {
+  if (!val) return null;
+  if (typeof val === 'string') {
+    const m = val.match(/\/Date\((\d+)(?:[+-]\d{4})?\)\//);
+    if (m) return new Date(Number(m[1])).toISOString();
+    const ts = Date.parse(val);
+    if (Number.isFinite(ts)) return new Date(ts).toISOString();
+  }
+  return null;
+}
+
+export function parseWsdotTravelTimes(rawList) {
+  const list = Array.isArray(rawList) ? rawList : [];
+  const norm = list
+    .map((item) => {
+      const id = Number(item.travelTimeID ?? item.TravelTimeID);
+      const route = String(item.route ?? item.Name ?? item.Description ?? '').trim();
+      const currentMin = Number(item.currentTime ?? item.CurrentTime);
+      const averageMin = Number(item.averageTime ?? item.AverageTime);
+      const distanceMi = Number(item.distance ?? item.Distance);
+      const status = String(item.laneStatus ?? 'Open').trim();
+      const coveredRoutes = String(item.coveredRoutes ?? item.StartPoint?.RoadName ?? '').trim();
+      const updatedIso = parseWsdotDotNetDate(item.timeUpdated ?? item.TimeUpdated);
+      if (!route || !Number.isFinite(currentMin) || !Number.isFinite(averageMin)) return null;
+      return {
+        id: Number.isFinite(id) ? id : null,
+        route,
+        coveredRoutes,
+        distanceMi: Number.isFinite(distanceMi) ? round1(distanceMi) : null,
+        currentMin: Math.round(currentMin),
+        averageMin: Math.round(averageMin),
+        delayMin: currentMin > 0 && averageMin > 0 ? Math.max(0, Math.round(currentMin - averageMin)) : 0,
+        status,
+        updatedIso,
+      };
+    })
+    .filter(Boolean);
+
+  const pick = (idMatch, re) =>
+    norm.find((x) => x.id === idMatch) || norm.find((x) => re.test(x.route)) || null;
+
+  const i90PassEb = pick(114, /north\s*bend\s+to\s+ellensburg/i);
+  const i90PassWb = pick(115, /ellensburg\s+to\s+north\s*bend/i);
+  const i90ApproachEb = pick(5, /^bellevue\s+to\s+issaquah$/i);
+  const i90ApproachWb = pick(8, /^issaquah\s+to\s+bellevue$/i);
+
+  return {
+    i90PassEb,
+    i90PassWb,
+    i90ApproachEb,
+    i90ApproachWb,
+    updatedIso: i90PassEb?.updatedIso || i90ApproachEb?.updatedIso || null,
+    source: 'WSDOT Real-Time Travel Sensors',
+  };
+}
+
+export function applyWsdotCorridorBlend(route, dest, wsdotTravelTimes) {
+  if (!route || !dest || dest.corridor !== 'I-90' || !wsdotTravelTimes) return route;
+  // When Google Maps live traffic is active, keep Google's direct crowd-probe ETA untouched
+  if (route.provider === 'google') return route;
+
+  const passEb = wsdotTravelTimes.i90PassEb;
+  const appEb = wsdotTravelTimes.i90ApproachEb;
+  const passDelayMin =
+    passEb && passEb.currentMin > 0 && passEb.averageMin > 0 && !/closed/i.test(passEb.status || '')
+      ? Math.max(0, passEb.currentMin - passEb.averageMin)
+      : 0;
+  const approachDelayMin =
+    appEb && appEb.currentMin > 0 && appEb.averageMin > 0 && !/closed/i.test(appEb.status || '')
+      ? Math.max(0, appEb.currentMin - appEb.averageMin)
+      : 0;
+
+  const share = dest.passShare || 0.5;
+  // Ignore minor <= 4 min sensor jitter on clear roads; blend whenever pass sensors show meaningful slowdown
+  const wsdotPassShareDelay = passDelayMin >= 5 ? Math.round(passDelayMin * share) : 0;
+  const wsdotApproachDelay = approachDelayMin >= 4 ? approachDelayMin : 0;
+  const wsdotEstDelayMin = wsdotPassShareDelay + wsdotApproachDelay;
+
+  if (wsdotEstDelayMin <= 0) {
+    return { ...route, wsdotDelayMin: 0, wsdotBlended: false };
+  }
+
+  const existingDelay = route.trafficDelayMin ?? 0;
+  if (wsdotEstDelayMin <= existingDelay) {
+    return { ...route, wsdotDelayMin: wsdotEstDelayMin, wsdotBlended: false };
+  }
+
+  const baseMin =
+    route.historicDurationMin ??
+    route.freeFlowDurationMin ??
+    Math.max(dest.baseMin, route.durationMin - existingDelay);
+  const blendedDurationMin = Math.max(route.durationMin, baseMin + wsdotEstDelayMin);
+  const blendedDelayMin = Math.max(existingDelay, wsdotEstDelayMin);
+
+  return {
+    ...route,
+    durationMin: blendedDurationMin,
+    historicDurationMin: route.historicDurationMin ?? baseMin,
+    trafficDelayMin: blendedDelayMin,
+    tomtomDelayMin: route.provider === 'tomtom' ? existingDelay : null,
+    wsdotDelayMin: wsdotEstDelayMin,
+    wsdotBlended: true,
+    isLiveTraffic: true,
+    source:
+      route.provider === 'tomtom'
+        ? 'TomTom + WSDOT I-90 Sensors'
+        : 'WSDOT I-90 Sensors + OSRM',
+  };
+}
 
 export function parseWsdotPassReports(geojson) {
   const passes = {};
@@ -143,9 +320,39 @@ export function parseWsdotCamsAndWeather(camsJson, wxJson) {
   return { cams: balancedCams, weatherStations };
 }
 
-async function fetchRouteForDest(dest, tomtomKey) {
+async function fetchRouteForDest(dest, { googleKey = '', tomtomKey = '' } = {}) {
   const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${KIRKLAND.lat},${KIRKLAND.lon}&destination=${dest.lat},${dest.lon}&travelmode=driving`;
 
+  // 1) Primary (when configured): Google Maps Routes API v2 (TRAFFIC_AWARE_OPTIMAL + staticDuration baseline)
+  if (googleKey) {
+    try {
+      const gRes = await fetchWithTimeout(
+        'https://routes.googleapis.com/directions/v2:computeRoutes',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'X-Goog-Api-Key': googleKey,
+            'X-Goog-FieldMask':
+              'routes.duration,routes.staticDuration,routes.distanceMeters,routes.polyline.encodedPolyline',
+          },
+          body: JSON.stringify({
+            origin: { location: { latLng: { latitude: KIRKLAND.lat, longitude: KIRKLAND.lon } } },
+            destination: { location: { latLng: { latitude: dest.lat, longitude: dest.lon } } },
+            travelMode: 'DRIVE',
+            routingPreference: 'TRAFFIC_AWARE_OPTIMAL',
+          }),
+        },
+        8000
+      );
+      if (gRes.ok) {
+        const parsed = parseGoogleComputeRoutes(await gRes.json(), dest, googleMapsUrl);
+        if (parsed) return parsed;
+      }
+    } catch {}
+  }
+
+  // 2) TomTom Routing API (live traffic + historic baseline; blended with WSDOT I-90 sensors downstream)
   if (tomtomKey) {
     try {
       const ttUrl =
@@ -183,6 +390,7 @@ async function fetchRouteForDest(dest, tomtomKey) {
             trafficDelayMin: Math.max(jamDelayMin, historicDeltaMin),
             jamDelayMin,
             distanceMi: round1(summary.lengthInMeters / 1609.34),
+            provider: 'tomtom',
             source: 'TomTom Live Traffic',
             isLiveTraffic: true,
             coords,
@@ -193,7 +401,7 @@ async function fetchRouteForDest(dest, tomtomKey) {
     } catch {}
   }
 
-  // Keyless OSRM fallback (real driving geometry + baseline ETA)
+  // 3) Keyless OSRM fallback (real driving geometry + baseline ETA)
   try {
     const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${KIRKLAND.lon},${KIRKLAND.lat};${dest.lon},${dest.lat}?overview=simplified&geometries=geojson`;
     const res = await fetchWithTimeout(osrmUrl, {}, 8000);
@@ -206,9 +414,11 @@ async function fetchRouteForDest(dest, tomtomKey) {
           name: dest.name,
           corridor: dest.corridor,
           durationMin: Math.round(r.duration / 60),
+          historicDurationMin: Math.round(r.duration / 60),
           trafficDelayMin: null,
           distanceMi: round1(r.distance / 1609.34),
-          source: 'OSRM Baseline (add TOMTOM_API_KEY for live traffic)',
+          provider: 'osrm',
+          source: 'OSRM Baseline (add GOOGLE_MAPS_API_KEY or TOMTOM_API_KEY)',
           isLiveTraffic: false,
           coords: r.geometry?.coordinates || [],
           googleMapsUrl,
@@ -222,8 +432,10 @@ async function fetchRouteForDest(dest, tomtomKey) {
     name: dest.name,
     corridor: dest.corridor,
     durationMin: dest.baseMin,
+    historicDurationMin: dest.baseMin,
     trafficDelayMin: null,
     distanceMi: dest.baseMi,
+    provider: 'baseline',
     source: 'Baseline Estimate',
     isLiveTraffic: false,
     coords: [
@@ -234,12 +446,49 @@ async function fetchRouteForDest(dest, tomtomKey) {
   };
 }
 
-export async function onRequestGet({ request, env, waitUntil }) {
-  const tomtomKey = env?.TOMTOM_API_KEY || '';
-  const cacheUrl = `https://cache.pnw-snow.internal/api/drive/v5?tt=${tomtomKey ? '1' : '0'}`;
+async function fetchWsdotTravelTimes(wsdotAccessCode = '') {
+  // Primary: WSDOT Real-Time Travel Center public JSON service (no API key required)
+  try {
+    const res = await fetchWithTimeout(
+      'https://wsdot.com/travel/real-time/service/api/GetTravelTimeInfo',
+      {
+        headers: {
+          accept: 'application/json',
+          referer: 'https://wsdot.com/travel/real-time/traveltimes',
+        },
+      },
+      8000
+    );
+    if (res.ok) {
+      const parsed = parseWsdotTravelTimes(await res.json());
+      if (parsed.i90PassEb || parsed.i90ApproachEb) return parsed;
+    }
+  } catch {}
 
-  return withEdgeCache(request, waitUntil, cacheUrl, 180, async () => {
-    const [passesRes, alertsRes, camsRes, wxRes, ...routeResults] = await Promise.allSettled([
+  // Backup: Official WSDOT Traveler Info REST API (when WSDOT_ACCESS_CODE secret is configured)
+  if (wsdotAccessCode) {
+    try {
+      const url = `https://wsdot.wa.gov/Traffic/api/TravelTimes/TravelTimesREST.svc/GetTravelTimesAsJson?AccessCode=${encodeURIComponent(wsdotAccessCode)}`;
+      const res = await fetchWithTimeout(url, { headers: { accept: 'application/json' } }, 8000);
+      if (res.ok) {
+        const parsed = parseWsdotTravelTimes(await res.json());
+        if (parsed.i90PassEb || parsed.i90ApproachEb) return parsed;
+      }
+    } catch {}
+  }
+
+  return null;
+}
+
+export async function onRequestGet({ request, env, waitUntil }) {
+  const googleKey = env?.GOOGLE_MAPS_API_KEY || '';
+  const tomtomKey = env?.TOMTOM_API_KEY || '';
+  const wsdotCode = env?.WSDOT_ACCESS_CODE || '';
+  const ttlSeconds = googleKey ? 300 : 180;
+  const cacheUrl = `https://cache.pnw-snow.internal/api/drive/v6?g=${googleKey ? '1' : '0'}&tt=${tomtomKey ? '1' : '0'}&ws=${wsdotCode ? '1' : '0'}`;
+
+  return withEdgeCache(request, waitUntil, cacheUrl, ttlSeconds, async () => {
+    const [passesRes, alertsRes, camsRes, wxRes, wsdotTtRes, ...routeResults] = await Promise.allSettled([
       fetchWithTimeout(
         'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoMtPassReports/FeatureServer/0/query?where=1%3D1&outFields=*&f=json'
       ),
@@ -252,7 +501,8 @@ export async function onRequestGet({ request, env, waitUntil }) {
       fetchWithTimeout(
         'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoCamerasWeather/FeatureServer/1/query?where=1%3D1&geometry=-121.75,47.20,-120.95,47.82&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&outFields=*&f=json'
       ),
-      ...DESTINATIONS.map((d) => fetchRouteForDest(d, tomtomKey)),
+      fetchWsdotTravelTimes(wsdotCode),
+      ...DESTINATIONS.map((d) => fetchRouteForDest(d, { googleKey, tomtomKey })),
     ]);
 
     const errors = [];
@@ -290,11 +540,14 @@ export async function onRequestGet({ request, env, waitUntil }) {
       }
     }
 
+    const wsdotTravelTimes =
+      wsdotTtRes.status === 'fulfilled' && wsdotTtRes.value ? wsdotTtRes.value : null;
+
     const routes = {};
     for (let i = 0; i < DESTINATIONS.length; i++) {
       const dest = DESTINATIONS[i];
       const rr = routeResults[i];
-      routes[dest.id] =
+      const rawRoute =
         rr?.status === 'fulfilled'
           ? rr.value
           : {
@@ -302,8 +555,10 @@ export async function onRequestGet({ request, env, waitUntil }) {
               name: dest.name,
               corridor: dest.corridor,
               durationMin: dest.baseMin,
+              historicDurationMin: dest.baseMin,
               trafficDelayMin: null,
               distanceMi: dest.baseMi,
+              provider: 'baseline',
               source: 'Baseline Estimate',
               isLiveTraffic: false,
               coords: [
@@ -312,13 +567,28 @@ export async function onRequestGet({ request, env, waitUntil }) {
               ],
               googleMapsUrl: `https://www.google.com/maps/dir/?api=1&origin=${KIRKLAND.lat},${KIRKLAND.lon}&destination=${dest.lat},${dest.lon}&travelmode=driving`,
             };
+      routes[dest.id] = applyWsdotCorridorBlend(rawRoute, dest, wsdotTravelTimes);
     }
+
+    const hasGoogleActive = Object.values(routes).some((r) => r.provider === 'google');
+    const hasWsdotActive = Boolean(wsdotTravelTimes?.i90PassEb);
+    const trafficProvider = hasGoogleActive
+      ? 'Google Maps Live Traffic'
+      : tomtomKey && hasWsdotActive
+        ? 'TomTom + WSDOT I-90 Sensors'
+        : tomtomKey
+          ? 'TomTom Live Traffic'
+          : hasWsdotActive
+            ? 'WSDOT I-90 Sensors'
+            : 'Baseline Estimate';
 
     return jsonResponse(
       {
         fetchedAtIso: new Date().toISOString(),
         origin: KIRKLAND,
-        liveTrafficEnabled: Boolean(tomtomKey),
+        liveTrafficEnabled: Boolean(hasGoogleActive || tomtomKey || hasWsdotActive),
+        trafficProvider,
+        wsdotTravelTimes,
         passes,
         roadAlerts,
         cams,
@@ -326,7 +596,7 @@ export async function onRequestGet({ request, env, waitUntil }) {
         routes,
         errors,
       },
-      { cacheSeconds: 180 }
+      { cacheSeconds: ttlSeconds }
     );
   });
 }

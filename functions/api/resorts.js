@@ -3,6 +3,7 @@ import {
   jsonResponse,
   withEdgeCache,
   parsePacificWallClockToIso,
+  getPacificDateKey,
   htmlToCleanText,
   decodeHtmlEntities,
   round1,
@@ -92,6 +93,139 @@ export const SNOQUALMIE_LIVE_CAMS = [
     featuredGroup: null,
   },
 ];
+
+export function formatCloseTimeLabel(timeStr) {
+  if (!timeStr || typeof timeStr !== 'string') return null;
+  const s = timeStr.trim();
+  if (!s) return null;
+  // 24-hour HH:MM (e.g. "16:00", "21:30", "22:00")
+  const m24 = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (m24) {
+    const h = Number(m24[1]);
+    const min = Number(m24[2]);
+    if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+    const ampm = h >= 12 ? 'PM' : 'AM';
+    const h12 = h % 12 === 0 ? 12 : h % 12;
+    return min === 0 ? `${h12} ${ampm}` : `${h12}:${String(min).padStart(2, '0')} ${ampm}`;
+  }
+  // 12-hour e.g. "4:00 pm", "9:30 PM", "10 pm"
+  const m12 = s.match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/i);
+  if (m12) {
+    const h12 = Number(m12[1]);
+    const min = Number(m12[2] || 0);
+    const ampm = m12[3].toUpperCase();
+    if (h12 < 1 || h12 > 12 || min < 0 || min > 59) return null;
+    return min === 0 ? `${h12} ${ampm}` : `${h12}:${String(min).padStart(2, '0')} ${ampm}`;
+  }
+  return null;
+}
+
+function parseTimeToMinutes24(timeStr) {
+  if (!timeStr || typeof timeStr !== 'string') return null;
+  const m = timeStr.trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+const SNOQ_ALPINE_HOUR_LOCS = new Set(['summitWest', 'summitCentral', 'silverFir', 'summitEast', 'alpental']);
+
+export function parseSnoqualmieHoursForDate(hoursPayload, pacificDateKey) {
+  const out = {
+    dateKey: pacificDateKey || null,
+    closeTime24: null,
+    closesAt: null,
+    nightOpsToday: false,
+    openAreasCount: 0,
+    areas: [],
+    source: 'Summit at Snoqualmie Calendar API',
+  };
+  if (!Array.isArray(hoursPayload) || !pacificDateKey) return out;
+
+  let latestMins = -1;
+  let latestClose24 = null;
+  let anyNight = false;
+
+  for (const loc of hoursPayload) {
+    const key = String(loc?.name || '');
+    if (!SNOQ_ALPINE_HOUR_LOCS.has(key)) continue;
+    const dayEntry = (loc?.data || []).find((row) => String(row?.date || '').slice(0, 10) === pacificDateKey);
+    const d = dayEntry?.data || {};
+    const status = String(d.status || '').toUpperCase();
+    if (status !== 'OPEN') continue;
+    const closeTime24 = String(d.closeTime || '').trim();
+    const mins = parseTimeToMinutes24(closeTime24);
+    if (mins == null) continue;
+    const period = String(d.periodOfDay || '').toUpperCase();
+    const isNight = period.includes('NIGHT') || mins >= 19 * 60;
+    if (isNight) anyNight = true;
+    out.openAreasCount++;
+    out.areas.push({
+      key,
+      openTime: String(d.openTime || '').trim() || null,
+      closeTime24,
+      closesAt: formatCloseTimeLabel(closeTime24),
+      periodOfDay: period || null,
+    });
+    if (mins > latestMins) {
+      latestMins = mins;
+      latestClose24 = closeTime24;
+    }
+  }
+
+  if (latestClose24) {
+    out.closeTime24 = latestClose24;
+    out.closesAt = formatCloseTimeLabel(latestClose24);
+    out.nightOpsToday = anyNight;
+  }
+  return out;
+}
+
+/**
+ * Resolve today's Stevens Pass closing time using Stevens Pass's official Winter 2026/27
+ * published schedule (Daily 9am-4pm; Night Skiing Dec 17 - Mar 14 Wed-Sun 3pm-10pm; no night
+ * skiing Christmas Eve Dec 24) plus live blog override detection for same-day cancellations.
+ */
+export function resolveStevensClosingTime(pacificDateKey, blogEntries = []) {
+  if (!pacificDateKey || !/^\d{4}-\d{2}-\d{2}$/.test(pacificDateKey)) {
+    return { dateKey: null, closeTime24: null, closesAt: null, nightOpsToday: false, source: 'Stevens Pass Schedule' };
+  }
+  const noonUtc = new Date(`${pacificDateKey}T12:00:00Z`);
+  const dow = noonUtc.getUTCDay(); // 0=Sun, 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat
+
+  const inNightSeason = pacificDateKey >= '2026-12-17' && pacificDateKey <= '2027-03-14';
+  const isNoNightException = pacificDateKey === '2026-12-24'; // Christmas Eve: official Dec 14 blog
+  const isNightDow = dow === 0 || dow >= 3; // Wed-Sun
+  let nightOpsToday = inNightSeason && isNightDow && !isNoNightException;
+
+  // Check if a fresh official Stevens Pass blog post (within ~36h of today) explicitly cancels tonight's night ops
+  const latestPost = Array.isArray(blogEntries) ? blogEntries[0] : null;
+  if (nightOpsToday && latestPost?.text && latestPost?.dateIso) {
+    const postMs = Date.parse(latestPost.dateIso);
+    const refMs = Date.parse(`${pacificDateKey}T20:00:00Z`); // noon PT on target day
+    if (Number.isFinite(postMs) && Number.isFinite(refMs) && Math.abs(refMs - postMs) <= 36 * 3600_000) {
+      const txt = `${latestPost.title || ''} ${latestPost.text || ''}`;
+      if (
+        /no night (?:skiing|ops|operations?) (?:tonight|today)|night (?:skiing|ops|operations?) (?:is |are )?(?:cancell?ed|closed|suspended) (?:tonight|today)|closing (?:early )?at 4(?::00)?\s*p\.?m\.? (?:today|tonight)/i.test(
+          txt
+        )
+      ) {
+        nightOpsToday = false;
+      }
+    }
+  }
+
+  const closeTime24 = nightOpsToday ? '22:00' : '16:00';
+  return {
+    dateKey: pacificDateKey,
+    closeTime24,
+    closesAt: formatCloseTimeLabel(closeTime24),
+    nightOpsToday,
+    source: 'Stevens Pass Winter 2026/27 Schedule + Blog',
+  };
+}
 
 export function parseSnoqualmieReportPal(data) {
   if (!data || typeof data !== 'object') return null;
@@ -467,11 +601,12 @@ export async function onRequestGet({ request, env, waitUntil }) {
   return withEdgeCache(
     request,
     waitUntil,
-    'https://cache.pnw-snow.internal/api/resorts/v6',
+    'https://cache.pnw-snow.internal/api/resorts/v7',
     180,
     async () => {
       const [
         snoqReportRes,
+        snoqHoursRes,
         stevensReportRes,
         stevensBlogRes,
         kongsRes,
@@ -482,6 +617,10 @@ export async function onRequestGet({ request, env, waitUntil }) {
         fetchWithTimeout('https://www.summitatsnoqualmie.com/api/reportpal?resortName=ss&useReportPal=true', {
           headers: { 'user-agent': BROWSER_UA },
         }),
+        fetchWithTimeout(
+          'https://www.summitatsnoqualmie.com/api/reportpal-hours?resortName=ss&locations=summitWest,alpental,summitCentral,silverFir,summitEast',
+          { headers: { 'user-agent': BROWSER_UA } }
+        ),
         fetchWithTimeout('https://www.onthesnow.com/washington/stevens-pass-resort/skireport', {
           headers: { 'user-agent': BROWSER_UA },
         }),
@@ -498,6 +637,7 @@ export async function onRequestGet({ request, env, waitUntil }) {
         Promise.all(STEVENS_LIVE_CAMS.map((c) => probeBrownriceCamHealth(c))),
       ]);
 
+      const todayKey = getPacificDateKey(Date.now());
       const errors = [];
       let snoqualmie = null;
       if (snoqReportRes.status === 'fulfilled' && snoqReportRes.value.ok) {
@@ -508,6 +648,26 @@ export async function onRequestGet({ request, env, waitUntil }) {
         }
       } else {
         errors.push('snoqualmie: upstream unavailable');
+      }
+
+      if (snoqualmie) {
+        let snoqHours = null;
+        if (snoqHoursRes.status === 'fulfilled' && snoqHoursRes.value.ok) {
+          try {
+            snoqHours = parseSnoqualmieHoursForDate(await snoqHoursRes.value.json(), todayKey);
+          } catch (e) {
+            errors.push(`snoqualmie-hours: ${e.message}`);
+          }
+        }
+        const isSnoqOpen =
+          String(snoqualmie.resortStatus || '').toLowerCase() === 'open' ||
+          (Number(snoqualmie.liftsOpen) || 0) > 0;
+        const fallbackClose = formatCloseTimeLabel(snoqualmie.nightCloseTime || snoqualmie.closeTime);
+        snoqualmie.closesAt = isSnoqOpen ? snoqHours?.closesAt || fallbackClose || null : null;
+        snoqualmie.closeTime24 = isSnoqOpen ? snoqHours?.closeTime24 || null : null;
+        snoqualmie.nightOpsToday = isSnoqOpen ? Boolean(snoqHours?.nightOpsToday) : false;
+        snoqualmie.areaHoursToday = snoqHours?.areas || [];
+        snoqualmie.hoursSource = snoqHours?.source || null;
       }
 
       let stevensBlogEntries = [];
@@ -527,6 +687,16 @@ export async function onRequestGet({ request, env, waitUntil }) {
             : '';
         const parsed = parseStevensOnTheSnow(repHtml, '');
         stevens = parsed.resort;
+        if (stevens) {
+          const isStevensOpen =
+            String(stevens.resortStatus || '').toLowerCase() === 'open' ||
+            (Number(stevens.liftsOpen) || 0) > 0;
+          const stHours = resolveStevensClosingTime(todayKey, stevensBlogEntries);
+          stevens.closesAt = isStevensOpen ? stHours.closesAt : null;
+          stevens.closeTime24 = isStevensOpen ? stHours.closeTime24 : null;
+          stevens.nightOpsToday = isStevensOpen ? stHours.nightOpsToday : false;
+          stevens.hoursSource = stHours.source;
+        }
         if (stevens && stevensBlogEntries.length > 0) {
           const latest = stevensBlogEntries[0];
           stevens.dailyReport = {

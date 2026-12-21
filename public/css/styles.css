@@ -477,6 +477,12 @@ a:hover {
   border-color: var(--border);
 }
 
+.closes-inline {
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+}
+
 .eta-inline {
   font-weight: 800;
   font-variant-numeric: tabular-nums;

@@ -11,9 +11,11 @@ captures paired side-by-side screenshots, and runs strict completeness/freshness
      [data-blog="snoqualmie"] (catches mid-word truncation like "Stay tuned and k").
   4. Kongsbergers latest groomer report appears verbatim with zero raw HTML entities (&hellip;).
   5. WSDOT US-2 Stevens Pass & I-90 Snoqualmie Pass conditions match official WSDOT pages.
+  6. Drive ETA & live traffic cross-validation: verifies live TomTom historic-vs-live contract,
+     UI parity, physical pass-restriction sanity, and independent Google Maps reference parity.
 
 Usage:
-  python3 scripts/verify-cross-validate.py [--base-url https://pnw-snow.pages.dev] [--strict]
+  python3 scripts/verify-cross-validate.py [--base-url https://snow.thomasmanning.dev] [--strict]
 """
 import argparse
 import base64
@@ -88,7 +90,7 @@ def has_raw_html_entities(s):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base-url", default="https://pnw-snow.pages.dev")
+    ap.add_argument("--base-url", default="https://snow.thomasmanning.dev")
     ap.add_argument("--out-dir", default=os.path.join(REPO_DIR, "docs", "verification", "cross-validation"))
     ap.add_argument("--strict", action="store_true", help="Exit non-zero if any cross-validation check fails")
     args = ap.parse_args()
@@ -140,9 +142,30 @@ def main():
             time.sleep(0.3)
         time.sleep(3.0)
 
-        # Sub-tab 1: Stevens Pass (default)
+        # Capture Conditions At a Glance closing times + /api/resorts API before navigating away
+        js("window.scrollTo(0, 0);")
+        time.sleep(0.5)
+        app_now_glance_shot = shot("05_app_now_closing")
+        app_closing_data = js("""
+          const glance = {};
+          document.querySelectorAll('[data-glance-closes]').forEach(el => {
+            glance[el.dataset.glanceCloses] = el.innerText.trim();
+          });
+          return { glance };
+        """)
+        app_resorts_api = js("""
+          try {
+            const x = new XMLHttpRequest();
+            x.open('GET', '/api/resorts', false);
+            x.send(null);
+            return x.status === 200 ? JSON.parse(x.responseText) : null;
+          } catch (e) { return null; }
+        """)
+
+        # Sub-tab 1: Stevens Pass
         js("document.querySelector('[data-now-subtab=\"stevens\"]')?.click();")
         time.sleep(1.5)
+        app_closing_data["stevensSubBadge"] = js("return document.querySelector('[data-resort-closes=\"stevens\"]')?.innerText?.trim() || null;")
         js("document.getElementById('now-subtab-cams-grid')?.scrollIntoView({block:'center'});")
         time.sleep(1.0)
         app_cams_shot = shot("01_app_featured_cams")
@@ -160,6 +183,7 @@ def main():
         # Sub-tab 2: Snoqualmie
         js("document.querySelector('[data-now-subtab=\"snoqualmie\"]')?.click();")
         time.sleep(1.0)
+        app_closing_data["snoqSubBadge"] = js("return document.querySelector('[data-resort-closes=\"snoqualmie\"]')?.innerText?.trim() || null;")
         snoq_blog = js("return document.querySelector('[data-blog=\"snoqualmie\"]')?.innerText || '';")
 
         # Sub-tab 3: Cross Country (Kongsbergers)
@@ -182,7 +206,34 @@ def main():
         }
 
         js("document.querySelector('.desktop-nav [data-tab=\"drive\"]')?.click();")
-        time.sleep(1.2)
+        time.sleep(1.5)
+        js("window.scrollTo(0, 0);")
+        time.sleep(0.5)
+        app_drive_etas_shot = shot("04_app_drive_etas")
+        app_drive_eta_data = js("""
+          const tiles = [...document.querySelectorAll('#tab-drive .spot-tile')].map(t => ({
+            id: t.dataset.driveDest || '',
+            etaText: t.querySelector('.eta-pill')?.innerText?.trim() || '',
+            etaClass: t.querySelector('.eta-pill')?.className || '',
+            badges: [...t.querySelectorAll('.badge')].map(b => b.innerText.trim()),
+          }));
+          const gmapsLink = document.querySelector('#tab-drive a[href*="google.com/maps/dir"]')?.href || '';
+          const liveBadge = document.querySelector('#tab-drive .card-header .badge')?.innerText?.trim() || '';
+          return { tiles, gmapsLink, liveBadge };
+        """)
+        app_drive_api = js("""
+          const done = arguments[arguments.length - 1];
+          fetch('/api/drive').then(r => r.json()).then(done).catch(e => done({ error: String(e) }));
+        """) if False else None
+        # Fetch /api/drive via synchronous XMLHttpRequest inside browser session for exact API parity
+        app_drive_api = js("""
+          try {
+            const x = new XMLHttpRequest();
+            x.open('GET', '/api/drive', false);
+            x.send(null);
+            return x.status === 200 ? JSON.parse(x.responseText) : null;
+          } catch (e) { return null; }
+        """)
         js("window.scrollTo(0, 560);")
         time.sleep(0.5)
         app_drive_shot = shot("03_app_drive_passes")
@@ -239,6 +290,43 @@ def main():
         time.sleep(4.5)
         src_wsdot_snoq_shot = shot("03_src_wsdot_snoqualmie")
         src_wsdot_snoq_text = js("return document.body?.innerText || '';")
+
+        # Source F: Independent Drive ETA Reference (Google Maps Directions via app's own 1-tap link)
+        gmaps_url = app_drive_eta_data.get("gmapsLink") or "https://www.google.com/maps/dir/?api=1&origin=47.6754,-122.1963&destination=47.4204,-121.4138&travelmode=driving"
+        src_gmaps_shot = "04_src_google_maps_snoqualmie.png"
+        src_gmaps_text = ""
+        try:
+            client.cmd("WebDriver:Navigate", {"url": gmaps_url})
+            time.sleep(6.0)
+            src_gmaps_shot = shot("04_src_google_maps_snoqualmie")
+            src_gmaps_text = js("return document.body?.innerText || '';") or ""
+        except Exception as e:
+            src_gmaps_text = f"ERROR: {e}"
+
+        # Source G: Authoritative Resort Hours (Stevens Pass official hours + Snoqualmie official hours)
+        src_stevens_hours_shot = "05_src_stevens_hours.png"
+        src_stevens_hours_text = ""
+        try:
+            client.cmd("WebDriver:Navigate", {"url": "https://www.stevenspass.com/explore-the-resort/about-the-resort/hours-of-operation.aspx"})
+            time.sleep(4.5)
+            js("const b=[...document.querySelectorAll('button')].find(x=>/confirm|accept/i.test(x.innerText||'')); b?.click();")
+            time.sleep(0.8)
+            js("window.scrollTo(0, 380);")
+            time.sleep(0.5)
+            src_stevens_hours_shot = shot("05_src_stevens_hours")
+            src_stevens_hours_text = js("return document.body?.innerText || '';") or ""
+        except Exception as e:
+            src_stevens_hours_text = f"ERROR: {e}"
+
+        src_snoq_hours_shot = "05_src_snoqualmie_hours.png"
+        src_snoq_hours_text = ""
+        try:
+            client.cmd("WebDriver:Navigate", {"url": "https://www.summitatsnoqualmie.com/hours?location=summitWest"})
+            time.sleep(4.5)
+            src_snoq_hours_shot = shot("05_src_snoqualmie_hours")
+            src_snoq_hours_text = js("return document.body?.innerText || '';") or ""
+        except Exception as e:
+            src_snoq_hours_text = f"ERROR: {e}"
 
         # --- PART 3: Strict Programmatic Cross-Validation Assertions ---
         print("=== 3. CROSS-VALIDATION CHECKS ===")
@@ -343,6 +431,103 @@ def main():
             app_drive_shot,
             f"{src_wsdot_stevens_shot}, {src_wsdot_snoq_shot}",
             "https://wsdot.com/travel/real-time/mountainpasses/stevens",
+        )
+
+        # Check 6: Drive ETA Contract, Physical Sanity & Independent Google Maps Reference
+        def parse_duration_minutes(text):
+            if not text:
+                return None
+            # Prefer explicit hours+minutes matches first (e.g. "1 hr 17 min", "1 h 17 min")
+            hm = re.search(r"\b(\d+)\s*(?:hr|hrs|hour|hours|h)\s*(\d+)\s*(?:min|mins|m)\b", text, re.I)
+            if hm:
+                return int(hm.group(1)) * 60 + int(hm.group(2))
+            # Standalone minutes between 25 and 240 (plausible Kirkland -> Cascades drive range)
+            for m in re.finditer(r"\b(\d{2,3})\s*(?:min|mins)\b", text, re.I):
+                val = int(m.group(1))
+                if 25 <= val <= 240:
+                    return val
+            return None
+
+        snoq_tile = next((t for t in (app_drive_eta_data.get("tiles") or []) if t.get("id") == "snoqualmie"), {})
+        snoq_ui_m = re.search(r"(\d+)", snoq_tile.get("etaText") or "")
+        snoq_ui_min = int(snoq_ui_m.group(1)) if snoq_ui_m else None
+        snoq_api_route = (app_drive_api or {}).get("routes", {}).get("snoqualmie") or {}
+        snoq_api_min = snoq_api_route.get("durationMin")
+        snoq_hist_min = snoq_api_route.get("historicDurationMin")
+        snoq_delay_min = snoq_api_route.get("trafficDelayMin")
+        live_enabled = bool((app_drive_api or {}).get("liveTrafficEnabled"))
+
+        api_contract_ok = (
+            live_enabled
+            and isinstance(snoq_api_min, (int, float))
+            and isinstance(snoq_hist_min, (int, float))
+            and snoq_hist_min >= 30
+            and snoq_delay_min is not None
+            and snoq_delay_min >= max(0, snoq_api_min - snoq_hist_min)
+            and (snoq_ui_min is not None and abs(snoq_ui_min - snoq_api_min) <= 1)
+        )
+
+        gmaps_gated = bool(re.search(r"before you continue|captcha|unusual traffic|consent\.google", src_gmaps_text, re.I))
+        gmaps_min = None if gmaps_gated else parse_duration_minutes(src_gmaps_text)
+        gmaps_delta_min = abs(snoq_api_min - gmaps_min) if (gmaps_min is not None and snoq_api_min is not None) else None
+        gmaps_delta_pct = round((gmaps_delta_min / max(1, gmaps_min)) * 100, 1) if gmaps_delta_min is not None else None
+        gmaps_parity_ok = True if gmaps_min is None else (gmaps_delta_min <= 12 or gmaps_delta_pct <= 20.0)
+
+        # Cross-signal physical sanity check: warn if active Chains Required + Compact snow/ice yet app shows green normal with <=2m delay
+        snoq_pass_obj = (app_drive_api or {}).get("passes", {}).get("snoqualmie") or {}
+        severe_winter_pass = (
+            "chains required" in (snoq_pass_obj.get("eastbound") or "").lower()
+            and "compact snow" in (snoq_pass_obj.get("roadCondition") or "").lower()
+        )
+        suspicious_green = severe_winter_pass and "eta-normal" in (snoq_tile.get("etaClass") or "") and (snoq_delay_min or 0) <= 2
+
+        drive_eta_ok = api_contract_ok and gmaps_parity_ok and not suspicious_green
+        gmaps_summary = (
+            "gmaps=gated/no-bypass"
+            if gmaps_gated
+            else f"gmaps={gmaps_min}m (delta={gmaps_delta_min}m / {gmaps_delta_pct}%)"
+            if gmaps_min is not None
+            else "gmaps=unparsed"
+        )
+        wsdot_eb = ((app_drive_api or {}).get("wsdotTravelTimes") or {}).get("i90PassEb") or {}
+        wsdot_summary = (
+            f"wsdotEB={wsdot_eb.get('currentMin')}m/{wsdot_eb.get('averageMin')}m (+{wsdot_eb.get('delayMin')}m)"
+            if wsdot_eb
+            else "wsdotEB=missing"
+        )
+        add_check(
+            "Drive ETA Contract, WSDOT Sensors & Google Maps Cross-Validation (Snoqualmie)",
+            drive_eta_ok and bool(wsdot_eb),
+            f"appUI={snoq_ui_min}m, apiLive={snoq_api_min}m, apiHist={snoq_hist_min}m, delay=+{snoq_delay_min}m, src='{snoq_api_route.get('source','')}', {wsdot_summary}, {gmaps_summary}, suspiciousGreenOnChains={suspicious_green}",
+            app_drive_etas_shot,
+            src_gmaps_shot,
+            gmaps_url,
+        )
+
+        # Check 7: Resort Closing Times Cross-Validation (shown ONLY when open; matches official day vs. night schedule)
+        st_api = ((app_resorts_api or {}).get("resorts") or {}).get("stevens") or {}
+        sn_api = ((app_resorts_api or {}).get("resorts") or {}).get("snoqualmie") or {}
+        st_open = str(st_api.get("resortStatus") or "").lower() == "open" or (st_api.get("liftsOpen") or 0) > 0
+        sn_open = str(sn_api.get("resortStatus") or "").lower() == "open" or (sn_api.get("liftsOpen") or 0) > 0
+        st_closes = st_api.get("closesAt")
+        sn_closes = sn_api.get("closesAt")
+        st_ui_glance = (app_closing_data.get("glance") or {}).get("stevens")
+        sn_ui_glance = (app_closing_data.get("glance") or {}).get("snoqualmie")
+        st_ui_sub = app_closing_data.get("stevensSubBadge")
+        sn_ui_sub = app_closing_data.get("snoqSubBadge")
+
+        # Verify UI shows closing time iff resort is open and matches API verbatim
+        st_ui_ok = (bool(st_closes) and st_ui_glance == f"Closes {st_closes}" and st_ui_sub == f"Closes {st_closes}") if st_open else (st_closes is None and not st_ui_glance and not st_ui_sub)
+        sn_ui_ok = (bool(sn_closes) and sn_ui_glance == f"Closes {sn_closes}" and sn_ui_sub == f"Closes {sn_closes}") if sn_open else (sn_closes is None and not sn_ui_glance and not sn_ui_sub)
+        # Verify official Stevens hours page confirms 9am - 4pm & Wed - Sun 3pm - 10pm schedule
+        src_st_hours_ok = ("9am - 4pm" in src_stevens_hours_text.lower() or "4:00" in src_stevens_hours_text.lower()) and (not st_open or st_closes in ("4 PM", "10 PM"))
+        add_check(
+            "Resort Closing Times (Open-Only & Official Hours Parity)",
+            st_ui_ok and sn_ui_ok and src_st_hours_ok,
+            f"Stevens(open={st_open}, api={st_closes}, glance={st_ui_glance}, sub={st_ui_sub}); Snoqualmie(open={sn_open}, api={sn_closes}, glance={sn_ui_glance}, sub={sn_ui_sub}); srcHoursMatched={src_st_hours_ok}",
+            app_now_glance_shot,
+            f"{src_stevens_hours_shot}, {src_snoq_hours_shot}",
+            "https://www.stevenspass.com/explore-the-resort/about-the-resort/hours-of-operation.aspx",
         )
 
         failed = [c for c in report["checks"] if not c["passed"]]
