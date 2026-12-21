@@ -2,8 +2,8 @@
 
 export const ORIGIN_KIRKLAND = {
   name: 'Kirkland, WA',
-  lat: 47.6769,
-  lon: -122.2087,
+  lat: 47.6754,
+  lon: -122.1963,
 };
 
 export const SPOTS = [

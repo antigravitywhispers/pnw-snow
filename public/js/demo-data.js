@@ -555,7 +555,7 @@ export function getDemoBundle(scenario = 'powder_weekend') {
 
   const driveData = {
     fetchedAtIso: nowIso,
-    origin: { name: 'Kirkland, WA', lat: 47.6769, lon: -122.2087 },
+    origin: { name: 'Kirkland, WA', lat: 47.6754, lon: -122.1963 },
     liveTrafficEnabled: true,
     passes: {
       stevens: {
@@ -628,10 +628,10 @@ export function getDemoBundle(scenario = 'powder_weekend') {
         source: 'Demo Live Traffic (TomTom)',
         isLiveTraffic: true,
         coords: [
-          [-122.2087, 47.6769], [-122.12, 47.76], [-121.97, 47.85], [-121.81, 47.86],
+          [-122.1963, 47.6754], [-122.12, 47.76], [-121.97, 47.85], [-121.81, 47.86],
           [-121.65, 47.82], [-121.48, 47.77], [-121.31, 47.71], [-121.18, 47.73], [-121.089, 47.7448],
         ],
-        googleMapsUrl: 'https://www.google.com/maps/dir/?api=1&origin=47.6769,-122.2087&destination=47.7448,-121.089&travelmode=driving',
+        googleMapsUrl: 'https://www.google.com/maps/dir/?api=1&origin=47.6754,-122.1963&destination=47.7448,-121.089&travelmode=driving',
       },
       snoqualmie: {
         spotId: 'snoqualmie',
@@ -643,10 +643,10 @@ export function getDemoBundle(scenario = 'powder_weekend') {
         source: 'Demo Live Traffic (TomTom)',
         isLiveTraffic: true,
         coords: [
-          [-122.2087, 47.6769], [-122.17, 47.58], [-122.02, 47.54], [-121.84, 47.50],
+          [-122.1963, 47.6754], [-122.17, 47.58], [-122.02, 47.54], [-121.84, 47.50],
           [-121.66, 47.46], [-121.52, 47.41], [-121.4138, 47.4204],
         ],
-        googleMapsUrl: 'https://www.google.com/maps/dir/?api=1&origin=47.6769,-122.2087&destination=47.4204,-121.4138&travelmode=driving',
+        googleMapsUrl: 'https://www.google.com/maps/dir/?api=1&origin=47.6754,-122.1963&destination=47.4204,-121.4138&travelmode=driving',
       },
       hyak: {
         spotId: 'hyak',
@@ -658,10 +658,10 @@ export function getDemoBundle(scenario = 'powder_weekend') {
         source: 'Demo Live Traffic (TomTom)',
         isLiveTraffic: true,
         coords: [
-          [-122.2087, 47.6769], [-122.17, 47.58], [-122.02, 47.54], [-121.84, 47.50],
+          [-122.1963, 47.6754], [-122.17, 47.58], [-122.02, 47.54], [-121.84, 47.50],
           [-121.66, 47.46], [-121.52, 47.41], [-121.41, 47.42], [-121.391, 47.3924],
         ],
-        googleMapsUrl: 'https://www.google.com/maps/dir/?api=1&origin=47.6769,-122.2087&destination=47.3924,-121.391&travelmode=driving',
+        googleMapsUrl: 'https://www.google.com/maps/dir/?api=1&origin=47.6754,-122.1963&destination=47.3924,-121.391&travelmode=driving',
       },
       crystal_springs: {
         spotId: 'crystal_springs',
@@ -673,10 +673,10 @@ export function getDemoBundle(scenario = 'powder_weekend') {
         source: 'Demo Live Traffic (TomTom)',
         isLiveTraffic: true,
         coords: [
-          [-122.2087, 47.6769], [-122.17, 47.58], [-122.02, 47.54], [-121.84, 47.50],
+          [-122.1963, 47.6754], [-122.17, 47.58], [-122.02, 47.54], [-121.84, 47.50],
           [-121.66, 47.46], [-121.52, 47.41], [-121.41, 47.42], [-121.36, 47.35], [-121.318, 47.2952],
         ],
-        googleMapsUrl: 'https://www.google.com/maps/dir/?api=1&origin=47.6769,-122.2087&destination=47.2952,-121.318&travelmode=driving',
+        googleMapsUrl: 'https://www.google.com/maps/dir/?api=1&origin=47.6754,-122.1963&destination=47.2952,-121.318&travelmode=driving',
       },
       cabin_creek: {
         spotId: 'cabin_creek',
@@ -688,10 +688,10 @@ export function getDemoBundle(scenario = 'powder_weekend') {
         source: 'Demo Live Traffic (TomTom)',
         isLiveTraffic: true,
         coords: [
-          [-122.2087, 47.6769], [-122.17, 47.58], [-122.02, 47.54], [-121.84, 47.50],
+          [-122.1963, 47.6754], [-122.17, 47.58], [-122.02, 47.54], [-121.84, 47.50],
           [-121.66, 47.46], [-121.52, 47.41], [-121.41, 47.42], [-121.36, 47.35], [-121.31, 47.29], [-121.2275, 47.2572],
         ],
-        googleMapsUrl: 'https://www.google.com/maps/dir/?api=1&origin=47.6769,-122.2087&destination=47.2572,-121.2275&travelmode=driving',
+        googleMapsUrl: 'https://www.google.com/maps/dir/?api=1&origin=47.6754,-122.1963&destination=47.2572,-121.2275&travelmode=driving',
       },
     },
     errors: [],

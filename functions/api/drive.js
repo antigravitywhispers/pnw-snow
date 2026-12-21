@@ -1,6 +1,6 @@
 import { fetchWithTimeout, jsonResponse, withEdgeCache, round1 } from './_lib.js';
 
-const KIRKLAND = { lat: 47.6769, lon: -122.2087 };
+const KIRKLAND = { lat: 47.6754, lon: -122.1963 };
 
 const DESTINATIONS = [
   { id: 'snoqualmie', name: 'Summit at Snoqualmie', corridor: 'I-90', lat: 47.4204, lon: -121.4138, baseMin: 56, baseMi: 51 },
@@ -222,7 +222,7 @@ async function fetchRouteForDest(dest, tomtomKey) {
 
 export async function onRequestGet({ request, env, waitUntil }) {
   const tomtomKey = env?.TOMTOM_API_KEY || '';
-  const cacheUrl = `https://cache.pnw-snow.internal/api/drive/v3?tt=${tomtomKey ? '1' : '0'}`;
+  const cacheUrl = `https://cache.pnw-snow.internal/api/drive/v4?tt=${tomtomKey ? '1' : '0'}`;
 
   return withEdgeCache(request, waitUntil, cacheUrl, 180, async () => {
     const [passesRes, alertsRes, camsRes, wxRes, ...routeResults] = await Promise.allSettled([
