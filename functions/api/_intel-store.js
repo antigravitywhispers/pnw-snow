@@ -112,13 +112,40 @@ export function resolveDisplayDefaultModel(briefingsByModel, scheduledDefaultMod
   return scheduledDefaultModel || DEFAULT_MODEL_KEY;
 }
 
-function cleanStr(v, maxLen = 280) {
+export const BRIEFING_CHAR_LIMITS = {
+  headline: 320,
+  tripSanityCheck: 900,
+  resortBlogHeadline: 180,
+  resortBlogTakeaway: 470,
+  redditIssueTitle: 160,
+  redditIssueSummary: 340,
+  xcArea: 80,
+  xcVerdict: 80,
+  xcSummary: 340,
+};
+
+function cleanStr(v, maxLen = 340) {
   if (typeof v !== 'string') return '';
   return v
     .replace(/<[^>]*>/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLen);
+}
+
+function cleanSentence(v, maxLen = 340) {
+  if (typeof v !== 'string') return '';
+  const s = v
+    .replace(/<[^>]*>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (s.length <= maxLen) return s;
+  const cut = s.slice(0, maxLen);
+  const lastPeriod = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
+  if (lastPeriod > maxLen * 0.55) return cut.slice(0, lastPeriod + 1).trim();
+  const lastSpace = cut.lastIndexOf(' ');
+  const base = (lastSpace > maxLen * 0.5 ? cut.slice(0, lastSpace) : cut).replace(/[,;:\s]+$/, '');
+  return base.length >= maxLen ? base.slice(0, maxLen - 1) + '…' : base + '…';
 }
 
 function cleanUrl(v) {
@@ -154,8 +181,8 @@ export function validateAndSanitizeBriefing(input) {
         .map((item) => ({
           spotId: cleanStr(item?.spotId || 'general', 32),
           severity: severitySet.has(item?.severity) ? item.severity : 'info',
-          title: cleanStr(item?.title || '', 120),
-          summary: cleanStr(item?.summary || '', 260),
+          title: cleanStr(item?.title || '', BRIEFING_CHAR_LIMITS.redditIssueTitle),
+          summary: cleanSentence(item?.summary || '', BRIEFING_CHAR_LIMITS.redditIssueSummary),
           subreddit: cleanStr(item?.subreddit || '', 40),
           postedAgo: cleanStr(item?.postedAgo || '', 32),
           url: cleanUrl(item?.url),
@@ -168,8 +195,8 @@ export function validateAndSanitizeBriefing(input) {
         .slice(0, 4)
         .map((b) => ({
           spotId: cleanStr(b?.spotId || '', 32),
-          headline: cleanStr(b?.headline || '', 140),
-          takeaway: cleanStr(b?.takeaway || '', 360),
+          headline: cleanStr(b?.headline || '', BRIEFING_CHAR_LIMITS.resortBlogHeadline),
+          takeaway: cleanSentence(b?.takeaway || '', BRIEFING_CHAR_LIMITS.resortBlogTakeaway),
           url: cleanUrl(b?.url),
         }))
         .filter((b) => b.takeaway || b.headline)
@@ -179,9 +206,9 @@ export function validateAndSanitizeBriefing(input) {
     ? input.xcVerdicts
         .slice(0, 4)
         .map((x) => ({
-          area: cleanStr(x?.area || '', 60),
-          verdict: cleanStr(x?.verdict || '', 60),
-          summary: cleanStr(x?.summary || '', 260),
+          area: cleanStr(x?.area || '', BRIEFING_CHAR_LIMITS.xcArea),
+          verdict: cleanStr(x?.verdict || '', BRIEFING_CHAR_LIMITS.xcVerdict),
+          summary: cleanSentence(x?.summary || '', BRIEFING_CHAR_LIMITS.xcSummary),
           url: cleanUrl(x?.url),
         }))
         .filter((x) => x.area)
@@ -203,8 +230,8 @@ export function validateAndSanitizeBriefing(input) {
     triggerType: input.triggerType === 'on_demand' ? 'on_demand' : 'scheduled_daily',
     modelKey,
     model: rawModel || (meta ? meta.label : 'antigravity-skill'),
-    headline: cleanStr(input.headline || 'PNW Snow Intelligence Briefing', 240),
-    tripSanityCheck: cleanStr(input.tripSanityCheck || '', 680),
+    headline: cleanSentence(input.headline || 'PNW Snow Intelligence Briefing', BRIEFING_CHAR_LIMITS.headline),
+    tripSanityCheck: cleanSentence(input.tripSanityCheck || '', BRIEFING_CHAR_LIMITS.tripSanityCheck),
     redditIssues,
     resortBlogs,
     xcVerdicts,

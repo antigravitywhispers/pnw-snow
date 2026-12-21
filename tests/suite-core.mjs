@@ -37,6 +37,7 @@ import { parseOpenMeteoForecast } from '../functions/api/forecast.js';
 import { isAllowedCamUrl, sniffImageContentType } from '../functions/api/cam-proxy.js';
 import {
   validateAndSanitizeBriefing,
+  BRIEFING_CHAR_LIMITS,
   recordTriggerRequest,
   saveUploadedBriefing,
   setDefaultModel,
@@ -489,6 +490,35 @@ export const TEST_CASES = [
       assertEqual(checkLlama.ok, true);
       assertEqual(checkLlama.briefing.headline, 'Storm alert from Llama', 'strips HTML tags');
       assertEqual(checkLlama.briefing.redditIssues[0].url, null, 'rejects non-http(s) URLs');
+
+      // Verify expanded (~30% higher) character caps preserve longer prose and cleanly cap overflow without mid-word slices
+      const longHeadline = 'Stevens Pass received 14 inches overnight with cold snow across mid-mountain and Snoqualmie Summit West opens today. '.repeat(2).trim();
+      const longSanity = 'Monday weekday looks best for Stevens Pass Select Pass with full daytime access and lighter crowds than Sunday. '.repeat(7).trim();
+      const longSummary = 'Riders report deep snow on Skyline and Tye Mill with steady winds near the ridge and parking reservations enforced before 10 AM on weekends. Keep an eye on WSDOT chain advisories along US-2 before heading out from Kirkland for an afternoon or Monday session.';
+      const longTakeaway = 'Morning operations report 14 inches of new snow, mid-mountain base at 52 inches, and avalanche mitigation underway on backside bowls. Single-black terrain on Skyline is open while upper ridge lifts remain on wind hold until gusts ease later this morning. Parking reservations are required before 10 AM on peak weekends.';
+      const longCheck = validateAndSanitizeBriefing({
+        generatedAt: new Date(t0 + 90_000).toISOString(),
+        modelKey: 'gemini-neon',
+        model: 'Gemini Neon (XHigh)',
+        headline: longHeadline,
+        tripSanityCheck: longSanity,
+        redditIssues: [{ spotId: 'stevens', severity: 'medium', title: 'r/stevenspass: Skyline deep snow and weekend reservation reminders', summary: longSummary, subreddit: 'r/stevenspass', postedAgo: '2h ago', url: 'https://www.reddit.com/r/stevenspass/comments/abc/test/' }],
+        resortBlogs: [{ spotId: 'stevens', headline: 'Stevens Pass Morning Report: 14 inches overnight with backside mitigation', takeaway: longTakeaway, url: 'https://blog.stevenspass.com/' }],
+        xcVerdicts: [{ area: 'Cabin Creek & Erling Stordahl (Crystal Springs)', verdict: 'Caution · Classic Only (Wet/Rolled)', summary: longSummary, url: 'https://www.kongsbergers.org/GroomingReport.html' }],
+      });
+      assertEqual(longCheck.briefing.headline, longHeadline, 'headline <= 320 preserved untruncated');
+      assertEqual(longCheck.briefing.tripSanityCheck, longSanity, 'tripSanityCheck <= 900 preserved untruncated');
+      assertEqual(longCheck.briefing.redditIssues[0].summary, longSummary, 'redditIssues[].summary <= 340 preserved untruncated');
+      assertEqual(longCheck.briefing.resortBlogs[0].takeaway, longTakeaway, 'resortBlogs[].takeaway <= 470 preserved untruncated');
+      assertEqual(longCheck.briefing.xcVerdicts[0].summary, longSummary, 'xcVerdicts[].summary <= 340 preserved untruncated');
+
+      const overflowCheck = validateAndSanitizeBriefing({
+        generatedAt: new Date(t0 + 95_000).toISOString(),
+        modelKey: 'gemini-neon',
+        headline: 'First sentence stays intact here. ' + 'word '.repeat(90),
+      });
+      assert(overflowCheck.briefing.headline.length <= BRIEFING_CHAR_LIMITS.headline, 'overflow capped to <= headline limit');
+      assert(!overflowCheck.briefing.headline.endsWith('wor'), 'overflow never slices mid-word');
 
       const checkHelium = validateAndSanitizeBriefing({
         generatedAt: new Date(t0 + 120_000).toISOString(),

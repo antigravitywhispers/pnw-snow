@@ -6,13 +6,6 @@ export const ORIGIN_KIRKLAND = {
   lon: -122.2087,
 };
 
-export const VEHICLE_PROFILE = {
-  name: 'Mazda CX-50',
-  drivetrain: 'AWD',
-  tires: 'Snow tires',
-  carriesChains: true,
-};
-
 export const SPOTS = [
   {
     id: 'stevens',
