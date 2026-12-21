@@ -3,11 +3,11 @@ import { fetchWithTimeout, jsonResponse, withEdgeCache, round1 } from './_lib.js
 const KIRKLAND = { lat: 47.6754, lon: -122.1963 };
 
 const DESTINATIONS = [
-  { id: 'snoqualmie', name: 'Summit at Snoqualmie', corridor: 'I-90', lat: 47.4204, lon: -121.4138, baseMin: 56, baseMi: 51 },
-  { id: 'stevens', name: 'Stevens Pass', corridor: 'US-2', lat: 47.7448, lon: -121.089, baseMin: 100, baseMi: 71 },
-  { id: 'hyak', name: 'Hyak Sno-Park', corridor: 'I-90', lat: 47.3924, lon: -121.391, baseMin: 59, baseMi: 54 },
-  { id: 'crystal_springs', name: 'Crystal Springs / Erling Stordahl', corridor: 'I-90', lat: 47.3073, lon: -121.3186, baseMin: 66, baseMi: 60 },
-  { id: 'cabin_creek', name: 'Cabin Creek Sno-Park', corridor: 'I-90', lat: 47.2965, lon: -121.2886, baseMin: 68, baseMi: 63 },
+  { id: 'snoqualmie', name: 'Summit at Snoqualmie', corridor: 'I-90', lat: 47.4204, lon: -121.4138, baseMin: 48, baseMi: 51 },
+  { id: 'stevens', name: 'Stevens Pass', corridor: 'US-2', lat: 47.7448, lon: -121.089, baseMin: 80, baseMi: 70 },
+  { id: 'hyak', name: 'Hyak Sno-Park', corridor: 'I-90', lat: 47.3924, lon: -121.391, baseMin: 50, baseMi: 53 },
+  { id: 'crystal_springs', name: 'Crystal Springs / Erling Stordahl', corridor: 'I-90', lat: 47.3073, lon: -121.3186, baseMin: 57, baseMi: 62 },
+  { id: 'cabin_creek', name: 'Cabin Creek Sno-Park', corridor: 'I-90', lat: 47.2965, lon: -121.2886, baseMin: 56, baseMi: 62 },
 ];
 
 export function parseWsdotPassReports(geojson) {
@@ -151,7 +151,7 @@ async function fetchRouteForDest(dest, tomtomKey) {
       const ttUrl =
         `https://api.tomtom.com/routing/1/calculateRoute/` +
         `${KIRKLAND.lat},${KIRKLAND.lon}:${dest.lat},${dest.lon}/json` +
-        `?traffic=true&travelMode=car&routeRepresentation=polyline&key=${encodeURIComponent(tomtomKey)}`;
+        `?traffic=true&departAt=now&computeTravelTimeFor=all&travelMode=car&routeRepresentation=polyline&key=${encodeURIComponent(tomtomKey)}`;
       const res = await fetchWithTimeout(ttUrl, {}, 8000);
       if (res.ok) {
         const d = await res.json();
@@ -162,12 +162,26 @@ async function fetchRouteForDest(dest, tomtomKey) {
         const step = Math.max(1, Math.floor(pts.length / 45));
         const coords = pts.filter((_, idx) => idx % step === 0 || idx === pts.length - 1);
         if (summary) {
+          const durationMin = Math.round(summary.travelTimeInSeconds / 60);
+          const historicDurationMin = summary.historicTrafficTravelTimeInSeconds
+            ? Math.round(summary.historicTrafficTravelTimeInSeconds / 60)
+            : null;
+          const freeFlowDurationMin = summary.noTrafficTravelTimeInSeconds
+            ? Math.round(summary.noTrafficTravelTimeInSeconds / 60)
+            : null;
+          const jamDelayMin = Math.round((summary.trafficDelayInSeconds || 0) / 60);
+          // TomTom's trafficDelayInSeconds only counts discrete jam sections; comparing live vs historic captures slower snow/flow speeds too
+          const historicDeltaMin =
+            historicDurationMin != null ? Math.max(0, durationMin - historicDurationMin) : 0;
           return {
             spotId: dest.id,
             name: dest.name,
             corridor: dest.corridor,
-            durationMin: Math.round(summary.travelTimeInSeconds / 60),
-            trafficDelayMin: Math.round((summary.trafficDelayInSeconds || 0) / 60),
+            durationMin,
+            historicDurationMin,
+            freeFlowDurationMin,
+            trafficDelayMin: Math.max(jamDelayMin, historicDeltaMin),
+            jamDelayMin,
             distanceMi: round1(summary.lengthInMeters / 1609.34),
             source: 'TomTom Live Traffic',
             isLiveTraffic: true,
@@ -222,7 +236,7 @@ async function fetchRouteForDest(dest, tomtomKey) {
 
 export async function onRequestGet({ request, env, waitUntil }) {
   const tomtomKey = env?.TOMTOM_API_KEY || '';
-  const cacheUrl = `https://cache.pnw-snow.internal/api/drive/v4?tt=${tomtomKey ? '1' : '0'}`;
+  const cacheUrl = `https://cache.pnw-snow.internal/api/drive/v5?tt=${tomtomKey ? '1' : '0'}`;
 
   return withEdgeCache(request, waitUntil, cacheUrl, 180, async () => {
     const [passesRes, alertsRes, camsRes, wxRes, ...routeResults] = await Promise.allSettled([

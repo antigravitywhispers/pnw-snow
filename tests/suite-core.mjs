@@ -254,11 +254,11 @@ export const TEST_CASES = [
       assertEqual(rampOnly.level, 'yellow', 'traction advised with off-ramp notice should not flag pass closed');
 
       // 4-tier drive ETA traffic color coding: normal, slower, much_slower, nodata
-      assertEqual(classifyDriveEta({ durationMin: 58, trafficDelayMin: 2, isLiveTraffic: true }, 56).tier, 'normal', 'normal traffic -> green');
-      assertEqual(classifyDriveEta({ durationMin: 68, trafficDelayMin: 12, isLiveTraffic: true }, 56).tier, 'slower', 'moderate delay -> slower (yellow)');
-      assertEqual(classifyDriveEta({ durationMin: 92, trafficDelayMin: 20, isLiveTraffic: true }, 56).tier, 'much_slower', 'heavy delay -> much slower (red)');
-      assertEqual(classifyDriveEta({ durationMin: 56, trafficDelayMin: null, isLiveTraffic: false }, 56).tier, 'nodata', 'no live traffic -> nodata (gray)');
-      assertEqual(classifyDriveEta(null, 56).tier, 'nodata', 'missing route -> nodata (gray)');
+      assertEqual(classifyDriveEta({ durationMin: 50, historicDurationMin: 48, trafficDelayMin: 2, isLiveTraffic: true }, 48).tier, 'normal', 'normal traffic -> green');
+      assertEqual(classifyDriveEta({ durationMin: 57, historicDurationMin: 47, trafficDelayMin: 2, isLiveTraffic: true }, 48).tier, 'slower', 'live vs historic snow slowdown (+10m / +21%) -> slower (yellow) even when jam delay is 2m');
+      assertEqual(classifyDriveEta({ durationMin: 92, historicDurationMin: 47, trafficDelayMin: 20, isLiveTraffic: true }, 48).tier, 'much_slower', 'heavy delay -> much slower (red)');
+      assertEqual(classifyDriveEta({ durationMin: 48, trafficDelayMin: null, isLiveTraffic: false }, 48).tier, 'nodata', 'no live traffic -> nodata (gray)');
+      assertEqual(classifyDriveEta(null, 48).tier, 'nodata', 'missing route -> nodata (gray)');
     },
   },
   {

@@ -21,7 +21,7 @@ export const SPOTS = [
     snotelId: '672:WA:SNTL',
     nwacZone: 'Snoqualmie Pass',
     passName: 'Snoqualmie Off-Peak Pass',
-    baselineDriveMin: 56,
+    baselineDriveMin: 48,
     baselineDistMi: 51,
     links: {
       report: 'https://www.summitatsnoqualmie.com/mountain-report#webcams',
@@ -45,8 +45,8 @@ export const SPOTS = [
     snotelId: '791:WA:SNTL',
     nwacZone: 'Stevens Pass',
     passName: 'Stevens Pass Select Pass',
-    baselineDriveMin: 100,
-    baselineDistMi: 71,
+    baselineDriveMin: 80,
+    baselineDistMi: 70,
     links: {
       weather: 'https://www.stevenspass.com/the-mountain/mountain-conditions/weather-report.aspx',
       lifts: 'https://www.stevenspass.com/the-mountain/mountain-conditions/lift-and-terrain-status.aspx',
@@ -70,8 +70,8 @@ export const SPOTS = [
     snotelId: '788:WA:SNTL',
     nwacZone: 'Snoqualmie Pass',
     passName: 'WA Sno-Park + Groomed Trails',
-    baselineDriveMin: 68,
-    baselineDistMi: 63,
+    baselineDriveMin: 56,
+    baselineDistMi: 62,
     links: {
       grooming: 'https://www.kongsbergers.org/GroomingReport.html',
       wsdot: 'https://wsdot.com/travel/real-time/mountainpasses/snoqualmie',
@@ -92,8 +92,8 @@ export const SPOTS = [
     snotelId: '788:WA:SNTL',
     nwacZone: 'Snoqualmie Pass',
     passName: 'WA Sno-Park + Groomed Trails',
-    baselineDriveMin: 66,
-    baselineDistMi: 60,
+    baselineDriveMin: 57,
+    baselineDistMi: 62,
     links: {
       grooming: 'https://www.kongsbergers.org/GroomingReport.html',
       parks: 'https://parks.wa.gov/find-sno-parks/crystal-springs-sno-park',
@@ -114,8 +114,8 @@ export const SPOTS = [
     snotelId: '672:WA:SNTL',
     nwacZone: 'Snoqualmie Pass',
     passName: 'WA Sno-Park + Groomed Trails',
-    baselineDriveMin: 59,
-    baselineDistMi: 54,
+    baselineDriveMin: 50,
+    baselineDistMi: 53,
     links: {
       parks: 'https://parks.wa.gov/find-sno-parks/hyak-sno-park',
       grooming: 'https://www.kongsbergers.org/GroomingReport.html',
@@ -1626,7 +1626,10 @@ export function describeFreezeVsTerrain(freezingLevelFt, baseElevFt, unitSystem 
  * - 'nodata'      (gray):   no live traffic data (OSRM / baseline estimate only)
  */
 export function classifyDriveEta(route, baselineMin = 60) {
-  const base = Math.max(15, Number(baselineMin) || 60);
+  const base = Math.max(
+    15,
+    Number(route?.historicDurationMin ?? route?.freeFlowDurationMin ?? baselineMin) || 60
+  );
   const mins = Number(route?.durationMin);
   const hasLive = Boolean(route && route.isLiveTraffic && Number.isFinite(mins));
 
