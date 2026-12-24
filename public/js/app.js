@@ -445,7 +445,11 @@ function buildSpotSnapshot(spot) {
     spot.type
   );
 
-  const pass = evaluatePassAccess(spot.id, state.nowMs);
+  const livePassHours =
+    spot.type === 'resort' && resort && typeof resort.nightOpsToday === 'boolean'
+      ? { nightOpsToday: resort.nightOpsToday, closesAt: resort.closesAt || null }
+      : null;
+  const pass = evaluatePassAccess(spot.id, state.nowMs, livePassHours);
   const closure = spot.type === 'resort' ? evaluateClosureAlert(resort) : null;
   const alertsMap = getActiveAlertsMap();
   const driveStatus = evaluateDriveStatus(

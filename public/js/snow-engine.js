@@ -218,12 +218,16 @@ export function getPacificParts(dateInput) {
 
 /**
  * Evaluate exact pass rules, hour restrictions, and blackout reminders for a spot & date.
+ * Optional `liveHours` ({ nightOpsToday, closesAt }) lets live resort schedules override
+ * day-of-week night-ops heuristics for today's view.
  */
-export function evaluatePassAccess(spotId, dateInput) {
+export function evaluatePassAccess(spotId, dateInput, liveHours = null) {
   const spot = SPOT_MAP[spotId] || SPOTS[0];
   const p = getPacificParts(dateInput);
   const { dateKey, dow, hour } = p;
-  const holiday = HOLIDAY_NAMES[dateKey] || null;
+  const isChristmasEve = p.month === 12 && p.day === 24;
+  const holiday = HOLIDAY_NAMES[dateKey] || (isChristmasEve ? 'Christmas Eve' : null);
+  const hasLiveNight = typeof liveHours?.nightOpsToday === 'boolean';
 
   if (spot.type === 'xc') {
     const inSeason = p.month >= 12 || p.month <= 3;
@@ -247,41 +251,61 @@ export function evaluatePassAccess(spotId, dateInput) {
   if (spotId === 'stevens') {
     const isPeak = STEVENS_SELECT_PEAK_DATES.has(dateKey);
     // Stevens Pass normally runs night skiing Wed-Sun (3 PM - 10 PM) during core season;
-    // Mon/Tue usually day-only (except holiday week Dec 26-31).
+    // Mon/Tue and Christmas Eve (Dec 24) are day-only (closes 4 PM), while holiday week Dec 26-Jan 1 adds night ops.
     const isHolidayWeek = dateKey >= '2026-12-26' && dateKey <= '2027-01-01';
-    const likelyNightOps = dow === 0 || dow >= 3 || isHolidayWeek;
+    const scheduledNightOps = !isChristmasEve && (dow === 0 || dow >= 3 || isHolidayWeek);
+    const likelyNightOps = hasLiveNight ? liveHours.nightOpsToday : scheduledNightOps;
+    const closeLabel = liveHours?.closesAt || (likelyNightOps ? '10:00 PM' : '4:00 PM');
 
     if (!isPeak) {
+      let windowText;
+      let reminder;
+      if (isChristmasEve && !likelyNightOps) {
+        windowText = '9:00 AM – 4:00 PM (Christmas Eve · no night ops)';
+        reminder = 'Christmas Eve — Select Pass works all day (9 AM–4 PM). No night skiing tonight.';
+      } else if (!likelyNightOps && hasLiveNight && scheduledNightOps) {
+        windowText = `9:00 AM – ${closeLabel} (daytime only · no night ops today)`;
+        reminder = `Off-peak day — Select Pass works all day (closes ${closeLabel}; no night skiing today).`;
+      } else if (likelyNightOps) {
+        windowText = '9:00 AM – 10:00 PM (day + night)';
+        reminder = 'Off-peak day — Select Pass works all day including backside + night ops.';
+      } else {
+        windowText = '9:00 AM – 4:00 PM (daytime)';
+        reminder = 'Off-peak weekday — Select Pass works all day (9 AM–4 PM). Note: Mon/Tue typically have no night ops.';
+      }
       return {
         spotId,
         passName: spot.passName,
         status: 'all-day',
         severity: 'ok',
         badge: 'Valid All Day',
-        windowText: likelyNightOps ? '9:00 AM – 10:00 PM (day + night)' : '9:00 AM – 4:00 PM (daytime)',
+        windowText,
         dayAllowed: true,
         nightAllowed: likelyNightOps,
         isPeakRestricted: false,
         holiday,
-        reminder: likelyNightOps
-          ? 'Off-peak day — Select Pass works all day including backside + night ops.'
-          : 'Off-peak weekday — Select Pass works all day (9 AM–4 PM). Note: Mon/Tue typically have no night ops.',
+        reminder,
       };
     }
 
     if (!likelyNightOps) {
+      const liveCancelled = hasLiveNight && scheduledNightOps;
       return {
         spotId,
         passName: spot.passName,
         status: 'blackout-no-night',
         severity: 'danger',
-        badge: 'Day Blackout · Verify Night Ops',
-        windowText: 'Restricted 9:00 AM – 3:00 PM · Holiday Mon rarely runs night ops',
+        badge: liveCancelled ? 'Day Blackout · No Night Ops' : 'Day Blackout · Verify Night Ops',
+        windowText: liveCancelled
+          ? `Restricted 9:00 AM – 3:00 PM · Closes ${closeLabel} (no night ops today)`
+          : 'Restricted 9:00 AM – 3:00 PM · Holiday Mon rarely runs night ops',
         dayAllowed: false,
         nightAllowed: false,
         isPeakRestricted: true,
         holiday,
-        reminder: `${holiday || 'Peak Monday'} blackout (9 AM–3 PM), and Mondays typically don't run night skiing — consider Friday or XC instead.`,
+        reminder: liveCancelled
+          ? `${holiday || 'Peak date'} restricted 9 AM–3 PM, and night skiing is not running today (closes ${closeLabel}).`
+          : `${holiday || 'Peak Monday'} blackout (9 AM–3 PM), and Mondays typically don't run night skiing — consider Friday or XC instead.`,
       };
     }
 
@@ -306,41 +330,61 @@ export function evaluatePassAccess(spotId, dateInput) {
   // Summit at Snoqualmie Off-Peak Pass (all base areas: West, Central, East, Alpental)
   const isPeak = SNOQUALMIE_OFFPEAK_DATES.has(dateKey);
   const isHolidayWeek = dateKey >= '2026-12-26' && dateKey <= '2027-01-01';
-  const likelyNightOps = dow === 0 || dow >= 3 || isHolidayWeek; // West/Central Wed-Sun typically
+  const scheduledNightOps = !isChristmasEve && (dow === 0 || dow >= 3 || isHolidayWeek); // West/Central Wed-Sun typically; no night ops Christmas Eve
+  const likelyNightOps = hasLiveNight ? liveHours.nightOpsToday : scheduledNightOps;
+  const closeLabel = liveHours?.closesAt || (likelyNightOps ? '9:00 PM' : '4:00 PM');
 
   if (!isPeak) {
+    let windowText = 'All areas (West, Central, East, Alpental) — check area hours';
+    let reminder =
+      dow === 1 || dow === 2
+        ? 'Off-Peak Pass valid all day! Double-check Summit West / Central / Alpental Mon–Tue open schedule before heading up.'
+        : 'Off-Peak Pass valid all day across all base areas (West, Central, East, Alpental).';
+    if (isChristmasEve && !likelyNightOps) {
+      windowText = 'Daytime only (Christmas Eve · closes 4:00 PM, no night ops)';
+      reminder = 'Christmas Eve — Off-Peak Pass valid all day across open base areas (closes 4:00 PM; no night skiing tonight).';
+    } else if (!likelyNightOps && hasLiveNight && scheduledNightOps) {
+      windowText = `Daytime only (closes ${closeLabel} · no night ops today)`;
+      reminder = `Off-Peak Pass valid all day across open base areas (closes ${closeLabel}; no night skiing today).`;
+    }
     return {
       spotId,
       passName: spot.passName,
       status: 'all-day',
       severity: 'ok',
       badge: 'Valid All Day',
-      windowText: 'All areas (West, Central, East, Alpental) — check area hours',
+      windowText,
       dayAllowed: true,
       nightAllowed: likelyNightOps,
       isPeakRestricted: false,
       holiday,
-      reminder:
-        dow === 1 || dow === 2
-          ? 'Off-Peak Pass valid all day! Double-check Summit West / Central / Alpental Mon–Tue open schedule before heading up.'
-          : 'Off-Peak Pass valid all day across all base areas (West, Central, East, Alpental).',
+      reminder,
     };
   }
 
   const beforeCutoff = hour < 15;
+  const liveCancelled = !likelyNightOps && hasLiveNight && scheduledNightOps;
   return {
     spotId,
     passName: spot.passName,
     status: likelyNightOps ? 'night-only' : 'blackout-no-night',
     severity: likelyNightOps ? 'warn' : 'danger',
-    badge: likelyNightOps ? 'After 3 PM Only' : 'Day Blackout (Check Night Hours)',
-    windowText: 'Restricted 9:00 AM – 3:00 PM · Valid 3:00 PM+ (West/Central/Alpental night ops)',
+    badge: likelyNightOps
+      ? 'After 3 PM Only'
+      : liveCancelled
+        ? 'Day Blackout · No Night Ops'
+        : 'Day Blackout (Check Night Hours)',
+    windowText: liveCancelled
+      ? `Restricted 9:00 AM – 3:00 PM · Closes ${closeLabel} (no night ops today)`
+      : 'Restricted 9:00 AM – 3:00 PM · Valid 3:00 PM+ (West/Central/Alpental night ops)',
     dayAllowed: false,
     nightAllowed: likelyNightOps,
     isPeakRestricted: true,
     holiday,
     reminder: !likelyNightOps
-      ? `${holiday || 'Peak Monday'} restricted 9 AM–3 PM — verify if Summit West/Central runs holiday night skiing after 3 PM.`
+      ? liveCancelled
+        ? `${holiday || 'Peak date'} restricted 9 AM–3 PM, and no night skiing is scheduled today (closes ${closeLabel}).`
+        : `${holiday || 'Peak Monday'} restricted 9 AM–3 PM — verify if Summit West/Central runs holiday night skiing after 3 PM.`
       : beforeCutoff
         ? `${holiday || 'Peak date'}: Off-Peak Pass blocked 9 AM–3 PM. Plan arrival for 3:00 PM+ (verify active night areas on Hours link).`
         : `${holiday || 'Peak date'}: Past 3:00 PM — Off-Peak Pass is active!`,

@@ -320,7 +320,7 @@ export function parseWsdotCamsAndWeather(camsJson, wxJson) {
   return { cams: balancedCams, weatherStations };
 }
 
-async function fetchRouteForDest(dest, { googleKey = '', tomtomKey = '' } = {}) {
+async function fetchRouteForDest(dest, { googleKey = '', tomtomKey = '', errors = null } = {}) {
   const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${KIRKLAND.lat},${KIRKLAND.lon}&destination=${dest.lat},${dest.lon}&travelmode=driving`;
 
   // 1) Primary (when configured): Google Maps Routes API v2 (TRAFFIC_AWARE_OPTIMAL + staticDuration baseline)
@@ -348,8 +348,17 @@ async function fetchRouteForDest(dest, { googleKey = '', tomtomKey = '' } = {}) 
       if (gRes.ok) {
         const parsed = parseGoogleComputeRoutes(await gRes.json(), dest, googleMapsUrl);
         if (parsed) return parsed;
+      } else if (Array.isArray(errors)) {
+        let reason = '';
+        try {
+          const errJson = await gRes.json();
+          reason = [errJson?.error?.status, errJson?.error?.message].filter(Boolean).join(': ').slice(0, 140);
+        } catch {}
+        errors.push(`google-${dest.id}: HTTP ${gRes.status}${reason ? ` (${reason})` : ''}`);
       }
-    } catch {}
+    } catch (e) {
+      if (Array.isArray(errors)) errors.push(`google-${dest.id}: ${e?.message || 'fetch failed'}`);
+    }
   }
 
   // 2) TomTom Routing API (live traffic + historic baseline; blended with WSDOT I-90 sensors downstream)
@@ -488,6 +497,7 @@ export async function onRequestGet({ request, env, waitUntil }) {
   const cacheUrl = `https://cache.pnw-snow.internal/api/drive/v6?g=${googleKey ? '1' : '0'}&tt=${tomtomKey ? '1' : '0'}&ws=${wsdotCode ? '1' : '0'}`;
 
   return withEdgeCache(request, waitUntil, cacheUrl, ttlSeconds, async () => {
+    const errors = [];
     const [passesRes, alertsRes, camsRes, wxRes, wsdotTtRes, ...routeResults] = await Promise.allSettled([
       fetchWithTimeout(
         'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoMtPassReports/FeatureServer/0/query?where=1%3D1&outFields=*&f=json'
@@ -502,10 +512,9 @@ export async function onRequestGet({ request, env, waitUntil }) {
         'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoCamerasWeather/FeatureServer/1/query?where=1%3D1&geometry=-121.75,47.20,-120.95,47.82&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&outFields=*&f=json'
       ),
       fetchWsdotTravelTimes(wsdotCode),
-      ...DESTINATIONS.map((d) => fetchRouteForDest(d, { googleKey, tomtomKey })),
+      ...DESTINATIONS.map((d) => fetchRouteForDest(d, { googleKey, tomtomKey, errors })),
     ]);
 
-    const errors = [];
     let passes = {};
     if (passesRes.status === 'fulfilled' && passesRes.value.ok) {
       try {

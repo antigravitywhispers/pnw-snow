@@ -99,6 +99,12 @@ export const TEST_CASES = [
         // Mon Dec 21: regular off-peak Monday -> valid all day at both resorts
         { spot: 'stevens', iso: '2026-12-21T19:00:00Z', status: 'all-day', day: true, night: false },
         { spot: 'snoqualmie', iso: '2026-12-21T19:00:00Z', status: 'all-day', day: true, night: false },
+        // Thu Dec 24 (Christmas Eve): valid all day, NO night ops at either resort
+        { spot: 'stevens', iso: '2026-12-24T19:00:00Z', status: 'all-day', day: true, night: false },
+        { spot: 'snoqualmie', iso: '2026-12-24T19:00:00Z', status: 'all-day', day: true, night: false },
+        // Fri Dec 25 (Christmas Day): valid all day + night ops
+        { spot: 'stevens', iso: '2026-12-25T19:00:00Z', status: 'all-day', day: true, night: true },
+        { spot: 'snoqualmie', iso: '2026-12-25T19:00:00Z', status: 'all-day', day: true, night: true },
         // Mon Jan 18 (MLK Day): peak blackout on both resorts
         { spot: 'stevens', iso: '2027-01-18T19:00:00Z', status: 'blackout-no-night', day: false, night: false },
         { spot: 'snoqualmie', iso: '2027-01-18T19:00:00Z', status: 'blackout-no-night', day: false, night: false },
@@ -113,6 +119,21 @@ export const TEST_CASES = [
         assertEqual(res.dayAllowed, c.day, `${c.spot} ${c.iso} dayAllowed`);
         assertEqual(res.nightAllowed, c.night, `${c.spot} ${c.iso} nightAllowed`);
       }
+      // Christmas Eve reminder explicitly notes no night skiing
+      const xmasStevens = evaluatePassAccess('stevens', '2026-12-24T19:00:00Z');
+      assert(xmasStevens.windowText.includes('4:00 PM') && /no night/i.test(xmasStevens.reminder), 'Stevens Christmas Eve text');
+      const xmasSnoq = evaluatePassAccess('snoqualmie', '2026-12-24T19:00:00Z');
+      assert(xmasSnoq.windowText.includes('4:00 PM') && /no night/i.test(xmasSnoq.reminder), 'Snoqualmie Christmas Eve text');
+      // Live schedule override: cancelled night ops on a peak Saturday flips night-only -> blackout-no-night
+      const cancelledPeak = evaluatePassAccess('stevens', '2027-01-16T19:00:00Z', { nightOpsToday: false, closesAt: '4 PM' });
+      assertEqual(cancelledPeak.status, 'blackout-no-night', 'cancelled peak night ops status');
+      assertEqual(cancelledPeak.nightAllowed, false, 'cancelled peak nightAllowed');
+      assert(/closes 4 PM/i.test(cancelledPeak.reminder), 'cancelled peak reminder includes closesAt');
+      // Live schedule override: cancelled night ops on an off-peak Friday stays valid all day but notes daytime-only
+      const cancelledOffPeak = evaluatePassAccess('snoqualmie', '2026-12-18T19:00:00Z', { nightOpsToday: false, closesAt: '4 PM' });
+      assertEqual(cancelledOffPeak.status, 'all-day', 'cancelled off-peak status');
+      assertEqual(cancelledOffPeak.nightAllowed, false, 'cancelled off-peak nightAllowed');
+      assert(/no night skiing today/i.test(cancelledOffPeak.reminder), 'cancelled off-peak reminder');
     },
   },
   {
