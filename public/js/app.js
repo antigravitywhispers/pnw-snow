@@ -540,9 +540,9 @@ function renderCamCardMarkup(cam) {
 function computeAtAGlanceStatus(snap) {
   if (snap.type === 'xc') {
     const tier = snap.xcGrooming?.tier || snap.pick.tier;
-    if (tier === 'avoid') return { cls: 'bad', glyph: '✕', note: snap.xcGrooming?.verdict || 'Skip XC' };
-    if (tier === 'caution' || tier === 'unknown') return { cls: 'warn', glyph: '!', note: snap.xcGrooming?.verdict || 'Check Report' };
-    return { cls: 'ok', glyph: '✓', note: snap.xcGrooming?.verdict || 'Groomed' };
+    if (tier === 'avoid') return { cls: 'bad', tone: 'red', glyph: '✕', note: snap.xcGrooming?.verdict || 'Skip XC' };
+    if (tier === 'caution' || tier === 'unknown') return { cls: 'warn', tone: 'orange', glyph: '!', note: snap.xcGrooming?.verdict || 'Check Report' };
+    return { cls: 'ok', tone: 'green', glyph: '✓', note: snap.xcGrooming?.verdict || 'Groomed' };
   }
   const cLevel = snap.closure?.level || 'unknown';
   const isBlocked = snap.pass?.status === 'blackout-no-night';
@@ -550,6 +550,7 @@ function computeAtAGlanceStatus(snap) {
   if (cLevel === 'red' || snap.pick.tier === 'avoid' || isBlocked) {
     return {
       cls: 'bad',
+      tone: 'red',
       glyph: '✕',
       note: cLevel === 'red' ? snap.closure.chipLabel : isBlocked ? snap.pass.badge : snap.pick.verdict,
     };
@@ -558,9 +559,15 @@ function computeAtAGlanceStatus(snap) {
     const bits = [];
     if (snap.closure && cLevel !== 'green' && cLevel !== 'unknown') bits.push(snap.closure.chipLabel);
     if (isNightOnly) bits.push(snap.pass.badge);
-    return { cls: 'warn', glyph: '!', note: bits.join(' · ') || snap.pick.verdict };
+    const tone = cLevel === 'yellow' && !isNightOnly ? 'yellow' : 'orange';
+    return {
+      cls: tone === 'yellow' ? 'warn warn-yellow' : 'warn',
+      tone,
+      glyph: '!',
+      note: bits.join(' · ') || snap.pick.verdict,
+    };
   }
-  return { cls: 'ok', glyph: '✓', note: snap.closure?.chipLabel || 'Open · Good' };
+  return { cls: 'ok', tone: 'green', glyph: '✓', note: snap.closure?.chipLabel || 'Open' };
 }
 
 function renderSnowQualityChip(snap) {
@@ -726,7 +733,7 @@ function renderNowTab() {
             </div>
             <div class="pass-box">
               <div class="small muted">Terrain &amp; Closure Alert (≤1♦)</div>
-              <div style="font-weight:800">${esc(stevensSnap.closure?.chipLabel || 'Status unavailable')}</div>
+              <div class="status-inline status-${esc(stevensSnap.closure?.level || 'unknown')}">${esc(stevensSnap.closure?.chipLabel || 'Status unavailable')}</div>
               <div class="small muted">${esc(stevensSnap.closure?.summary || '')}</div>
             </div>
             <div class="pass-box">
@@ -821,7 +828,7 @@ function renderNowTab() {
             </div>
             <div class="pass-box">
               <div class="small muted">Terrain &amp; Closure Alert (≤1♦)</div>
-              <div style="font-weight:800">${esc(snoqSnap.closure?.chipLabel || 'Status unavailable')}</div>
+              <div class="status-inline status-${esc(snoqSnap.closure?.level || 'unknown')}">${esc(snoqSnap.closure?.chipLabel || 'Status unavailable')}</div>
               <div class="small muted">${esc(snoqSnap.closure?.summary || '')}</div>
             </div>
             <div class="pass-box">
@@ -1036,7 +1043,7 @@ function renderNowTab() {
                   <span class="status-glyph ${esc(st.cls)}" title="${esc(st.note)}" aria-label="${esc(st.note)}">${st.glyph}</span>
                   <div style="min-width:0">
                     <div class="opt-b-title">${esc(g.title)}</div>
-                    <div class="opt-b-sub">${esc(st.note)}${g.snap.closesAt ? ` · <span class="closes-inline" data-glance-closes="${esc(g.key)}">Closes ${esc(g.snap.closesAt)}</span>` : ''} · ${esc(fmtTemp(g.snap.tempF, state.unitSystem))} · <span class="eta-inline ${esc(g.snap.driveEta.etaCls)}" title="${esc(g.snap.driveEta.title)}">${esc(driveMin)}</span></div>
+                    <div class="opt-b-sub"><span class="status-inline status-${esc(st.tone || 'unknown')}">${esc(st.note)}</span>${g.snap.closesAt ? ` · <span class="closes-inline" data-glance-closes="${esc(g.key)}">Closes ${esc(g.snap.closesAt)}</span>` : ''} · ${esc(fmtTemp(g.snap.tempF, state.unitSystem))} · <span class="eta-inline ${esc(g.snap.driveEta.etaCls)}" title="${esc(g.snap.driveEta.title)}">${esc(driveMin)}</span></div>
                   </div>
                 </div>
                 ${renderSnowQualityChip(g.snap)}

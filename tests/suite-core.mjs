@@ -174,6 +174,7 @@ export const TEST_CASES = [
         ],
       });
       assertEqual(yellowCase.level, 'yellow', '80% open must be yellow');
+      assertEqual(yellowCase.chipLabel, '80% Open', 'yellow chipLabel omits wordy prefix');
 
       // 60% open (<75%) -> orange
       const orangeCase = evaluateClosureAlert({
@@ -184,6 +185,7 @@ export const TEST_CASES = [
         runsTotal: 57,
       });
       assertEqual(orangeCase.level, 'orange', '<75% open must be orange');
+      assertEqual(orangeCase.chipLabel, '61% Open', 'orange chipLabel omits Limited prefix');
 
       // 47% open (<50%) -> red
       const redCase = evaluateClosureAlert({
@@ -194,6 +196,7 @@ export const TEST_CASES = [
         runsTotal: 57,
       });
       assertEqual(redCase.level, 'red', '<50% open must be red');
+      assertEqual(redCase.chipLabel, '47% Open', 'red chipLabel omits Red Alert prefix');
 
       // Closed resort -> red
       const closedCase = evaluateClosureAlert({ resortStatus: 'Closed', liftsOpen: 0, liftsTotal: 25, runsOpen: 0, runsTotal: 126 });

@@ -509,7 +509,7 @@ export function evaluateClosureAlert(resort) {
   if (openPct < 50) {
     return {
       level: 'red',
-      chipLabel: `Red Alert · ${openPct}% Open`,
+      chipLabel: `${openPct}% Open`,
       openPct,
       liftsOpen,
       liftsTotal,
@@ -524,7 +524,7 @@ export function evaluateClosureAlert(resort) {
   if (openPct < 75) {
     return {
       level: 'orange',
-      chipLabel: `Limited · ${openPct}% Open`,
+      chipLabel: `${openPct}% Open`,
       openPct,
       liftsOpen,
       liftsTotal,
@@ -539,7 +539,7 @@ export function evaluateClosureAlert(resort) {
   if (closedLiftsCount > 0 || closedEligibleRunsCount > 0) {
     return {
       level: 'yellow',
-      chipLabel: `Partial Closures · ${openPct}%`,
+      chipLabel: `${openPct}% Open`,
       openPct,
       liftsOpen,
       liftsTotal,
@@ -553,7 +553,7 @@ export function evaluateClosureAlert(resort) {
 
   return {
     level: 'green',
-    chipLabel: '100% ≤1♦ Open',
+    chipLabel: '100% Open',
     openPct: 100,
     liftsOpen,
     liftsTotal,

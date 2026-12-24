@@ -1101,11 +1101,26 @@ a:hover {
   border: 1.5px solid var(--orange);
 }
 
+.status-glyph.warn-yellow {
+  background: var(--yellow-bg);
+  color: var(--yellow);
+  border: 1.5px solid var(--yellow);
+}
+
 .status-glyph.bad {
   background: var(--red-bg);
   color: var(--red);
   border: 1.5px solid var(--red);
 }
+
+.status-inline {
+  font-weight: 800;
+}
+.status-inline.status-green { color: var(--green); }
+.status-inline.status-yellow { color: var(--yellow); }
+.status-inline.status-orange { color: var(--orange); }
+.status-inline.status-red { color: var(--red); }
+.status-inline.status-unknown { color: var(--muted); }
 
 .glance-top {
   display: flex;
