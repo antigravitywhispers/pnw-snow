@@ -273,7 +273,8 @@ export function renderCascadesMap(spotSummaries = [], selectedSpotId = 'stevens'
 }
 
 /**
- * Option B: Vertical Mini Snow-Stake Gauge + Live 32°F Freezing-Line vs Terrain Band SVG.
+ * Option B + Option E: Vertical Mini Snow-Stake Gauge + Organic Mountain Silhouette
+ * with Horizontally Shaded Ski-Area Band & Snowflake/Droplet 32°F Freeze Line.
  */
 export function renderSnowStakeGaugeSvg(snap, maxBaseIn = 80, unitSystem = 'imperial') {
   const maxBase = Math.max(60, Number(maxBaseIn) || 80);
@@ -294,7 +295,7 @@ export function renderSnowStakeGaugeSvg(snap, maxBaseIn = 80, unitSystem = 'impe
   const y24Start = yDepth(settledIn + Math.max(0, s48 - s24));
   const y12Start = yDepth(Math.max(0, totalDepth - s12));
 
-  // Elevation bar (1,500 ft -> max(6,500, freeze+400))
+  // Elevation axis (1,500 ft -> max(6,500, freeze+400))
   const frzFt = snap.freezingLevelFt != null ? Number(snap.freezingLevelFt) : null;
   const minE = 1500;
   const maxE = Math.max(6500, frzFt != null ? Math.ceil((frzFt + 400) / 500) * 500 : 6500);
@@ -303,8 +304,36 @@ export function renderSnowStakeGaugeSvg(snap, maxBaseIn = 80, unitSystem = 'impe
   const summitElevFt = snap.summitElevFt || baseElevFt + 1500;
   const yBaseE = yElev(baseElevFt);
   const ySumE = yElev(summitElevFt);
-  const yFrzE = frzFt != null ? yElev(frzFt) : yBaseE;
-  const pillY = Math.min(82, Math.max(32, yFrzE - 14));
+  const bandH = Math.max(5, yBaseE - ySumE);
+  const yFrzE = frzFt != null ? Math.min(108, Math.max(28, yElev(frzFt))) : yBaseE;
+  const pillY = Math.min(86, Math.max(24, yFrzE - 15));
+
+  // Prevent Top / Base elevation labels from colliding on narrower XC vertical bands
+  let topLblY = ySumE + 3;
+  let baseLblY = yBaseE + 3;
+  if (baseLblY - topLblY < 11) {
+    const mid = (topLblY + baseLblY) / 2;
+    topLblY = mid - 5.8;
+    baseLblY = mid + 5.8;
+  }
+
+  // Organic alpine mountain contour (Option B silhouette + Option A horizontal Ski Area band)
+  const mLeft = 160;
+  const mPeakX = 202;
+  const mRight = 248;
+  const mBot = 113;
+  const mPeakY = Math.min(58, Math.max(21, ySumE - 12));
+  const mH = mBot - mPeakY;
+  const yM = (frac) => (mPeakY + mH * frac).toFixed(1);
+  const mtnOutlinePath =
+    `M ${mLeft},${yM(0.95)} ` +
+    `C 175,${yM(0.89)} 185,${yM(0.56)} 193.5,${yM(0.22)} ` +
+    `C 197.5,${yM(0.05)} 199.5,${yM(0)} ${mPeakX},${yM(0)} ` +
+    `C 204.5,${yM(0)} 207,${yM(0.06)} 211,${yM(0.22)} ` +
+    `C 214.5,${yM(0.35)} 217.5,${yM(0.37)} 221,${yM(0.43)} ` +
+    `C 228,${yM(0.58)} 235,${yM(0.88)} ${mRight},${yM(0.95)}`;
+  const mtnFillPath = `${mtnOutlinePath} L ${mRight},${mBot} L ${mLeft},${mBot} Z`;
+  const clipId = `mtn-clip-${String(snap.id || 'spot').replace(/[^a-z0-9_-]/gi, '')}`;
 
   const frzInfo = describeFreezeVsTerrain(frzFt, baseElevFt, unitSystem);
   const fmtTickDepth = (v) => (unitSystem === 'metric' ? `${Math.round(v * 2.54)}` : `${Math.round(v)}"`);
@@ -317,45 +346,92 @@ export function renderSnowStakeGaugeSvg(snap, maxBaseIn = 80, unitSystem = 'impe
   const frzHdrLbl = unitSystem === 'metric' ? '0°C FREEZE vs TERRAIN' : '32°F FREEZE vs TERRAIN';
   const depthTopLbl = hasBase ? fmtDepth(snap.baseDepthIn, unitSystem) : `${fmtSnow(s48, unitSystem)}`;
   const depthSubLbl = hasBase ? `+${fmtSnow(s24, unitSystem)} 24h` : `48h · +${fmtSnow(s24, unitSystem)} 24h`;
+  const areaLabel = snap.type === 'xc' ? 'Trails' : 'Ski Area';
 
-  return `<svg viewBox="0 0 316 126" role="img" aria-label="${esc(snap.name)} snow stake and freezing level">
-    <text x="6" y="12" fill="var(--muted)" font-size="9" font-weight="700">${esc(stakeScaleLbl)}</text>
+  // Crisp vector snowflake (above freeze line) and water droplet (below freeze line)
+  const iconX = 224;
+  const flakeY = yFrzE - 8.2;
+  const dropY = yFrzE + 8.5;
+  const rF = 3.8;
+  const dF = (rF * 0.866).toFixed(1);
+  const hF = (rF * 0.5).toFixed(1);
+  const snowflakeSvg = `<g transform="translate(${iconX},${flakeY.toFixed(1)})" aria-hidden="true">
+    <circle cx="0" cy="0" r="4.8" fill="var(--surface)" fill-opacity="0.72"/>
+    <g stroke="var(--snow-24)" stroke-width="0.95" stroke-linecap="round" fill="none">
+      <line x1="0" y1="${-rF}" x2="0" y2="${rF}"/>
+      <line x1="${-dF}" y1="${-hF}" x2="${dF}" y2="${hF}"/>
+      <line x1="${-dF}" y1="${hF}" x2="${dF}" y2="${-hF}"/>
+      <circle cx="0" cy="0" r="1.1" fill="var(--surface)" stroke="var(--snow-24)" stroke-width="0.8"/>
+    </g>
+  </g>`;
+  const dropletSvg = `<path d="M ${iconX},${(dropY - 3.9).toFixed(1)} C ${iconX},${(dropY - 3.9).toFixed(1)} ${iconX + 2.8},${(dropY - 0.1).toFixed(1)} ${iconX + 2.8},${(dropY + 1.5).toFixed(1)} A 2.8,2.8 0 1 1 ${iconX - 2.8},${(dropY + 1.5).toFixed(1)} C ${iconX - 2.8},${(dropY - 0.1).toFixed(1)} ${iconX},${(dropY - 3.9).toFixed(1)} ${iconX},${(dropY - 3.9).toFixed(1)} Z" fill="var(--surface)" fill-opacity="0.82" stroke="var(--muted)" stroke-width="0.95" aria-hidden="true"/>`;
+
+  return `<svg viewBox="0 0 338 126" role="img" aria-label="${esc(snap.name)} snow stake and freezing level">
+    <defs>
+      <clipPath id="${esc(clipId)}">
+        <path d="${mtnFillPath}"/>
+      </clipPath>
+    </defs>
+
+    <text x="4" y="12" fill="var(--muted)" font-size="8.8" font-weight="700">${esc(stakeScaleLbl)}</text>
     ${[0, maxBase / 2, maxBase]
       .map((v) => {
         const y = yDepth(v);
-        return `<line x1="25" y1="${y.toFixed(1)}" x2="108" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1" stroke-dasharray="${v === maxBase / 2 ? '3 2' : ''}"/>
-          <text x="22" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="8.6">${esc(fmtTickDepth(v))}</text>`;
+        return `<line x1="25" y1="${y.toFixed(1)}" x2="106" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1" stroke-dasharray="${v === maxBase / 2 ? '3 2' : ''}"/>
+          <text x="22" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="8.4">${esc(fmtTickDepth(v))}</text>`;
       })
       .join('')}
 
     <!-- Stake track -->
-    <rect x="38" y="${stakeTop}" width="36" height="${stakeH}" rx="6" fill="var(--base-track)"/>
-    ${settledIn > 0 ? `<rect x="38" y="${settledTopY.toFixed(1)}" width="36" height="${Math.max(2, stakeBot - settledTopY).toFixed(1)}" rx="4" fill="var(--base-fill)" opacity="0.65"/>` : ''}
-    ${s48 > 0 ? `<rect x="38" y="${baseTopY.toFixed(1)}" width="36" height="${Math.max(2.5, settledTopY - baseTopY).toFixed(1)}" rx="3" fill="var(--snow-48)" opacity="0.72"/>` : ''}
-    ${s24 > 0 ? `<rect x="38" y="${baseTopY.toFixed(1)}" width="36" height="${Math.max(2.5, y24Start - baseTopY).toFixed(1)}" rx="3" fill="var(--snow-24)"/>` : ''}
-    ${s12 > 0 ? `<rect x="38" y="${baseTopY.toFixed(1)}" width="36" height="${Math.max(2.5, y12Start - baseTopY).toFixed(1)}" rx="3" fill="var(--snow-12)"/>` : ''}
+    <rect x="34" y="${stakeTop}" width="34" height="${stakeH}" rx="6" fill="var(--base-track)"/>
+    ${settledIn > 0 ? `<rect x="34" y="${settledTopY.toFixed(1)}" width="34" height="${Math.max(2, stakeBot - settledTopY).toFixed(1)}" rx="4" fill="var(--base-fill)" opacity="0.65"/>` : ''}
+    ${s48 > 0 ? `<rect x="34" y="${baseTopY.toFixed(1)}" width="34" height="${Math.max(2.5, settledTopY - baseTopY).toFixed(1)}" rx="3" fill="var(--snow-48)" opacity="0.72"/>` : ''}
+    ${s24 > 0 ? `<rect x="34" y="${baseTopY.toFixed(1)}" width="34" height="${Math.max(2.5, y24Start - baseTopY).toFixed(1)}" rx="3" fill="var(--snow-24)"/>` : ''}
+    ${s12 > 0 ? `<rect x="34" y="${baseTopY.toFixed(1)}" width="34" height="${Math.max(2.5, y12Start - baseTopY).toFixed(1)}" rx="3" fill="var(--snow-12)"/>` : ''}
 
-    <text x="80" y="${Math.min(100, Math.max(32, baseTopY + 5)).toFixed(1)}" fill="var(--text)" font-size="10.8" font-weight="800">${esc(depthTopLbl)}</text>
-    <text x="80" y="${Math.min(112, Math.max(44, baseTopY + 17)).toFixed(1)}" fill="var(--accent)" font-size="8.6" font-weight="700">${esc(depthSubLbl)}</text>
+    <text x="73" y="${Math.min(100, Math.max(32, baseTopY + 5)).toFixed(1)}" fill="var(--text)" font-size="10.6" font-weight="800">${esc(depthTopLbl)}</text>
+    <text x="73" y="${Math.min(112, Math.max(44, baseTopY + 17)).toFixed(1)}" fill="var(--accent)" font-size="8.3" font-weight="700">${esc(depthSubLbl)}</text>
 
-    <line x1="132" y1="8" x2="132" y2="118" stroke="var(--border)" stroke-width="1"/>
+    <line x1="118" y1="8" x2="118" y2="118" stroke="var(--border)" stroke-width="1"/>
 
-    <text x="140" y="12" fill="var(--muted)" font-size="9" font-weight="700">${esc(frzHdrLbl)}</text>
-    <rect x="180" y="${stakeTop}" width="22" height="${stakeH}" rx="5" fill="var(--base-track)"/>
-    <rect x="180" y="${ySumE.toFixed(1)}" width="22" height="${Math.max(6, yBaseE - ySumE).toFixed(1)}" rx="4" fill="var(--accent)" opacity="0.28" stroke="var(--accent)" stroke-width="1.3"/>
-    <text x="175" y="${(ySumE + 5).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="8.3" font-weight="700">Top ${esc(fmtElevShort(summitElevFt))}</text>
-    <text x="175" y="${(yBaseE + 3).toFixed(1)}" text-anchor="end" fill="var(--text)" font-size="8.5" font-weight="700">Base ${esc(fmtElevShort(baseElevFt))}</text>
+    <!-- Option E: Organic mountain silhouette + horizontally shaded Ski Area band + freeze-line icons -->
+    <text x="125" y="12" fill="var(--muted)" font-size="8.8" font-weight="700">${esc(frzHdrLbl)}</text>
+
+    <!-- Soft horizontal guide wash extending from Top/Base ticks into the mountain -->
+    <rect x="${mLeft}" y="${ySumE.toFixed(1)}" width="${mPeakX - mLeft}" height="${bandH.toFixed(1)}" fill="var(--accent)" opacity="0.11"/>
+    ${bandH >= 20 ? `<text x="${mLeft + 2}" y="${(ySumE + bandH / 2 + 2.3).toFixed(1)}" fill="var(--muted)" font-size="6.1" font-weight="700" opacity="0.9">${esc(areaLabel)}</text>` : ''}
+
+    <!-- Soft muted mountain body -->
+    <path d="${mtnFillPath}" fill="var(--base-track)" opacity="0.65"/>
+
+    <!-- Horizontally shaded translucent sky-blue Ski Area band clipped cleanly to the mountain -->
+    <g clip-path="url(#${esc(clipId)})">
+      <rect x="${mLeft - 2}" y="${ySumE.toFixed(1)}" width="${mRight - mLeft + 4}" height="${bandH.toFixed(1)}" fill="var(--accent)" opacity="0.36"/>
+      <line x1="${mLeft - 2}" y1="${ySumE.toFixed(1)}" x2="${mRight + 2}" y2="${ySumE.toFixed(1)}" stroke="var(--accent)" stroke-width="0.9" opacity="0.6"/>
+      <line x1="${mLeft - 2}" y1="${yBaseE.toFixed(1)}" x2="${mRight + 2}" y2="${yBaseE.toFixed(1)}" stroke="var(--accent)" stroke-width="0.9" opacity="0.6"/>
+    </g>
+
+    <!-- Clean fine-line mountain contour -->
+    <path d="${mtnOutlinePath}" fill="none" stroke="var(--muted)" stroke-width="1.35" stroke-linecap="round" opacity="0.82"/>
+
+    <!-- Top & Base elevation ticks and labels -->
+    <line x1="${mLeft - 1}" y1="${ySumE.toFixed(1)}" x2="${mLeft + 4}" y2="${ySumE.toFixed(1)}" stroke="var(--muted)" stroke-width="1" opacity="0.8"/>
+    <line x1="${mLeft - 1}" y1="${yBaseE.toFixed(1)}" x2="${mLeft + 4}" y2="${yBaseE.toFixed(1)}" stroke="var(--muted)" stroke-width="1" opacity="0.8"/>
+    <text x="${mLeft - 3}" y="${topLblY.toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="7.7" font-weight="700">Top ${esc(fmtElevShort(summitElevFt))}</text>
+    <text x="${mLeft - 3}" y="${baseLblY.toFixed(1)}" text-anchor="end" fill="var(--text)" font-size="7.8" font-weight="700">Base ${esc(fmtElevShort(baseElevFt))}</text>
 
     ${
       frzFt != null
-        ? `<line x1="174" y1="${yFrzE.toFixed(1)}" x2="210" y2="${yFrzE.toFixed(1)}" stroke="${frzInfo.color}" stroke-width="2.3"/>
-           <circle cx="191" cy="${yFrzE.toFixed(1)}" r="3.8" fill="${frzInfo.color}" stroke="var(--surface)" stroke-width="1.4"/>`
+        ? `<line x1="${mLeft + 5}" y1="${yFrzE.toFixed(1)}" x2="236" y2="${yFrzE.toFixed(1)}" stroke="${frzInfo.color}" stroke-width="1.95"/>
+           <circle cx="${mPeakX}" cy="${yFrzE.toFixed(1)}" r="3.4" fill="${frzInfo.color}" stroke="var(--surface)" stroke-width="1.4"/>
+           ${snowflakeSvg}
+           ${dropletSvg}`
         : ''
     }
 
-    <rect x="212" y="${pillY.toFixed(1)}" width="100" height="30" rx="6" fill="var(--surface-2)" stroke="${frzInfo.color}" stroke-width="1.15"/>
-    <text x="217" y="${(pillY + 12.5).toFixed(1)}" fill="${frzInfo.color}" font-size="8.8" font-weight="800">${esc(frzInfo.title)}</text>
-    <text x="217" y="${(pillY + 24).toFixed(1)}" fill="var(--muted)" font-size="7.8" font-weight="600">${esc(frzInfo.note)}</text>
+    <rect x="236" y="${pillY.toFixed(1)}" width="99" height="30" rx="6" fill="var(--surface-2)" stroke="${frzInfo.color}" stroke-width="1.15"/>
+    <text x="241" y="${(pillY + 12.5).toFixed(1)}" fill="${frzInfo.color}" font-size="8.6" font-weight="800">${esc(frzInfo.title)}</text>
+    <text x="241" y="${(pillY + 24).toFixed(1)}" fill="var(--muted)" font-size="7.5" font-weight="600">${esc(frzInfo.note)}</text>
   </svg>`;
 }
 

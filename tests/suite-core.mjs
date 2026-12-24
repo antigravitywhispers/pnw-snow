@@ -39,6 +39,9 @@ import {
   resolveStevensClosingTime,
 } from '../functions/api/resorts.js';
 import { sanitizeRedditCachePayload } from '../functions/api/intel/reddit-cache.js';
+import {
+  renderSnowStakeGaugeSvg,
+} from '../public/js/charts.js';
 import { parseNwsAlerts, ALERTS_TTL_SEC } from '../functions/api/alerts.js';
 import {
   DRIVE_GOOGLE_TTL_SEC,
@@ -761,10 +764,38 @@ export const TEST_CASES = [
       ];
       assertEqual(analyzeRainFreezeCycle(cleanPts, t0 + 2 * 3600_000, 48).state, 'clean', 'all-snow window is clean');
 
-      // 3) Freeze vs terrain elevation callout (Option B)
+      // 3) Freeze vs terrain elevation callout (Option B + Option E mountain SVG)
       assertEqual(describeFreezeVsTerrain(2600, 4061).tier, 'cold', 'below base is cold/all-snow');
       assertEqual(describeFreezeVsTerrain(3180, 3000).tier, 'mix', 'near base is mix');
       assertEqual(describeFreezeVsTerrain(4800, 4061).tier, 'rain', 'well above base is rain');
+      const snoqSvg = renderSnowStakeGaugeSvg({
+        id: 'snoqualmie',
+        name: 'Summit at Snoqualmie',
+        type: 'resort',
+        baseDepthIn: 42,
+        snow48In: 9,
+        snow24In: 9,
+        snow12In: 7.5,
+        baseElevFt: 3000,
+        summitElevFt: 5400,
+        freezingLevelFt: 3002,
+      });
+      assert(snoqSvg.includes('id="mtn-clip-snoqualmie"') && snoqSvg.includes('clip-path="url(#mtn-clip-snoqualmie)"'), 'unique mountain clipPath per resort');
+      assert(snoqSvg.includes('Ski Area') && snoqSvg.includes('Base 3.0k') && snoqSvg.includes('Top 5.4k'), 'Option E Ski Area band and elevation labels');
+      assert(snoqSvg.includes('stroke="var(--snow-24)"') && snoqSvg.includes('A 2.8,2.8 0 1 1'), 'renders vector snowflake and water droplet icons');
+      const stevensSvg = renderSnowStakeGaugeSvg({
+        id: 'stevens',
+        name: 'Stevens Pass',
+        type: 'resort',
+        baseDepthIn: 71,
+        snow48In: 4,
+        snow24In: 4,
+        snow12In: 4,
+        baseElevFt: 4061,
+        summitElevFt: 5845,
+        freezingLevelFt: 2559,
+      });
+      assert(stevensSvg.includes('id="mtn-clip-stevens"'), 'distinct clipPath id for Stevens');
     },
   },
   {
