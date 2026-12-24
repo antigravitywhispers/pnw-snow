@@ -65,7 +65,6 @@ const state = {
   nowSubTab: 'snoqualmie', // 'snoqualmie' | 'stevens' | 'xc'
   forecastSpotId: 'snoqualmie',
   driveDestId: 'snoqualmie',
-  driveMapMode: isDemo ? 'svg' : localStorage.getItem('pnw_snow_drive_map') || 'gmaps',
   camFilter: 'all',
   camAutoRefresh: true,
   historyLookbackHours: 168,
@@ -2092,28 +2091,18 @@ function renderDriveTab() {
         }).join('')}
       </div>
 
-      <!-- Map View Switcher (Live Google Maps Embed vs All-5 SVG Corridor Overview) -->
-      <div class="drive-map-toolbar">
-        <span class="small muted">
-          ${
-            state.driveMapMode === 'gmaps'
-              ? `Live Google Maps route to <strong>${esc(dest.shortName)}</strong> · tap any destination above to switch`
-              : `All 5 routes from Kirkland · tap any pin or tile to inspect`
-          }
-        </span>
-        <div class="seg-toggle" role="group" aria-label="Drive map view">
-          <button type="button" class="${state.driveMapMode === 'gmaps' ? 'active' : ''}" data-drive-map-mode="gmaps">Live Google Map</button>
-          <button type="button" class="${state.driveMapMode === 'svg' ? 'active' : ''}" data-drive-map-mode="svg">All 5 Corridors</button>
-        </div>
-      </div>
-
-      <!-- Visual Route Corridor Map -->
+      <!-- Live Embedded Google Maps Directions (zoom-adjusted for mobile vs desktop; omitted in offline ?demo=1) -->
       ${
-        state.driveMapMode === 'gmaps'
+        !isDemo
           ? (() => {
               const orig = drive.origin || ORIGIN_KIRKLAND;
-              const embedSrc = `https://maps.google.com/maps?saddr=${encodeURIComponent(`${orig.lat},${orig.lon}`)}&daddr=${encodeURIComponent(`${dest.lat},${dest.lon}`)}&hl=en&output=embed`;
-              return `<div class="drive-gmap-wrap">
+              const isNarrow = window.innerWidth < 720;
+              const zoom = isNarrow ? 8 : 9;
+              const embedSrc = `https://maps.google.com/maps?saddr=${encodeURIComponent(`${orig.lat},${orig.lon}`)}&daddr=${encodeURIComponent(`${dest.lat},${dest.lon}`)}&hl=en&z=${zoom}&output=embed`;
+              return `<div class="drive-map-toolbar">
+                <span class="small muted">Live Google Maps route to <strong>${esc(dest.shortName)}</strong> · tap any destination above or pin below to switch</span>
+              </div>
+              <div class="drive-gmap-wrap">
                 <iframe
                   class="drive-gmap-frame"
                   src="${esc(embedSrc)}"
@@ -2124,7 +2113,7 @@ function renderDriveTab() {
                 ></iframe>
               </div>`;
             })()
-          : renderDriveRouteMap(drive.routes || {}, dest.id)
+          : ''
       }
 
       <div class="chip-row" style="margin-top:10px;justify-content:space-between">
@@ -2141,6 +2130,12 @@ function renderDriveTab() {
           }
           <a class="btn-secondary" href="${esc(dest.links.wsdot)}" target="_blank" rel="noopener noreferrer">WSDOT Pass Page ↗</a>
         </div>
+      </div>
+
+      <!-- Always-visible All 5 Corridors Overview Map (below the live Google Map) -->
+      <div class="drive-corridor-sub">
+        <div class="small muted" style="font-weight:700;margin-bottom:6px">All 5 Corridors Overview · tap any pin to switch</div>
+        ${renderDriveRouteMap(drive.routes || {}, dest.id)}
       </div>
     </div>
 
@@ -2783,13 +2778,6 @@ function bindEvents() {
     const driveDest = e.target.closest('[data-drive-dest]');
     if (driveDest) {
       state.driveDestId = driveDest.dataset.driveDest;
-      renderDriveTab();
-      return;
-    }
-    const driveMapBtn = e.target.closest('[data-drive-map-mode]');
-    if (driveMapBtn) {
-      state.driveMapMode = driveMapBtn.dataset.driveMapMode === 'svg' ? 'svg' : 'gmaps';
-      if (!isDemo) localStorage.setItem('pnw_snow_drive_map', state.driveMapMode);
       renderDriveTab();
       return;
     }
