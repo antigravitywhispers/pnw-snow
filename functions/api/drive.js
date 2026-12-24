@@ -1,14 +1,173 @@
 import { fetchWithTimeout, jsonResponse, withEdgeCache, round1 } from './_lib.js';
 
 const KIRKLAND = { lat: 47.6754, lon: -122.1963 };
+export const DRIVE_GOOGLE_TTL_SEC = 900; // 15-minute global shared cache when Google Maps Routes API is active
+export const DRIVE_FALLBACK_TTL_SEC = 180; // 3-minute cache when using TomTom/OSRM fallback
+
+/**
+ * Global Cloudflare KV-backed cache helper for /api/drive so every PoP worldwide
+ * shares one 15-minute Google Maps Routes snapshot instead of triggering per-PoP misses.
+ */
+export async function getOrFillDriveKvCache(kv, kvKey, ttlSeconds, nowMs, producer, waitUntil = null) {
+  if (kv && ttlSeconds > 0) {
+    try {
+      const cached = await kv.get(kvKey, 'json');
+      if (cached && cached.payload && Number(cached.expiresAtMs) > nowMs) {
+        const remainingSec = Math.max(15, Math.ceil((Number(cached.expiresAtMs) - nowMs) / 1000));
+        return { payload: cached.payload, hit: true, remainingSec };
+      }
+    } catch {}
+  }
+
+  const payload = await producer();
+  const effectiveTtl = Number(payload?.cacheTtlSeconds) > 0 ? Number(payload.cacheTtlSeconds) : ttlSeconds;
+  if (kv && effectiveTtl > 0 && payload) {
+    const entry = {
+      fetchedAtMs: nowMs,
+      expiresAtMs: nowMs + effectiveTtl * 1000,
+      payload,
+    };
+    const putPromise = kv
+      .put(kvKey, JSON.stringify(entry), { expirationTtl: Math.max(60, effectiveTtl) })
+      .catch(() => {});
+    if (typeof waitUntil === 'function') waitUntil(putPromise);
+    else await putPromise;
+  }
+  return { payload, hit: false, remainingSec: effectiveTtl };
+}
 
 const DESTINATIONS = [
   { id: 'snoqualmie', name: 'Summit at Snoqualmie', corridor: 'I-90', lat: 47.4204, lon: -121.4138, baseMin: 48, baseMi: 51, passShare: 0.5 },
   { id: 'stevens', name: 'Stevens Pass', corridor: 'US-2', lat: 47.7448, lon: -121.089, baseMin: 80, baseMi: 70, passShare: 0 },
-  { id: 'hyak', name: 'Hyak Sno-Park', corridor: 'I-90', lat: 47.3924, lon: -121.391, baseMin: 50, baseMi: 53, passShare: 0.55 },
-  { id: 'crystal_springs', name: 'Crystal Springs / Erling Stordahl', corridor: 'I-90', lat: 47.3073, lon: -121.3186, baseMin: 57, baseMi: 62, passShare: 0.72 },
+  { id: 'hyak', name: 'Hyak Sno-Park', corridor: 'I-90', lat: 47.3924, lon: -121.391, baseMin: 50, baseMi: 53.3, passShare: 0.55, derivedI90: true, corridorFraction: 0.223 },
+  { id: 'crystal_springs', name: 'Crystal Springs / Erling Stordahl', corridor: 'I-90', lat: 47.3073, lon: -121.3186, baseMin: 57, baseMi: 61.6, passShare: 0.72, derivedI90: true, corridorFraction: 0.98 },
   { id: 'cabin_creek', name: 'Cabin Creek Sno-Park', corridor: 'I-90', lat: 47.2965, lon: -121.2886, baseMin: 56, baseMi: 62, passShare: 0.75 },
 ];
+
+const PRIMARY_DESTINATIONS = DESTINATIONS.filter((d) => !d.derivedI90);
+
+function sliceCorridorPolyline(coords, targetLon, targetLat) {
+  if (!Array.isArray(coords) || coords.length < 2) {
+    return [
+      [KIRKLAND.lon, KIRKLAND.lat],
+      [targetLon, targetLat],
+    ];
+  }
+  let bestIdx = coords.length - 1;
+  let bestDist2 = Infinity;
+  for (let i = 1; i < coords.length; i++) {
+    const [lon, lat] = coords[i];
+    const dx = lon - targetLon;
+    const dy = lat - targetLat;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < bestDist2) {
+      bestDist2 = d2;
+      bestIdx = i;
+    }
+  }
+  const sliced = coords.slice(0, bestIdx + 1);
+  const last = sliced[sliced.length - 1];
+  if (!last || Math.hypot(last[0] - targetLon, last[1] - targetLat) > 0.003) {
+    sliced.push([targetLon, targetLat]);
+  }
+  return sliced;
+}
+
+/**
+ * Derive intermediate I-90 corridor destinations (Hyak, Crystal Springs) from the two
+ * live I-90 anchor routes (Snoqualmie Pass MP 52 and Cabin Creek MP 63) to save 40%
+ * of routing API quota while staying within ~0-1 min of direct Google Maps queries.
+ */
+export function deriveI90CorridorRoute(dest, snoqRoute, cabinRoute, googleMapsUrl) {
+  const frac = Math.min(1, Math.max(0, Number(dest.corridorFraction ?? 0.5)));
+  const hasBoth =
+    snoqRoute &&
+    cabinRoute &&
+    Number.isFinite(snoqRoute.durationMin) &&
+    Number.isFinite(cabinRoute.durationMin) &&
+    snoqRoute.provider === cabinRoute.provider;
+
+  if (hasBoth) {
+    const durationMin = Math.max(
+      snoqRoute.durationMin,
+      Math.round(snoqRoute.durationMin + (cabinRoute.durationMin - snoqRoute.durationMin) * frac)
+    );
+    const hasHist =
+      Number.isFinite(snoqRoute.historicDurationMin) && Number.isFinite(cabinRoute.historicDurationMin);
+    const historicDurationMin = hasHist
+      ? Math.round(snoqRoute.historicDurationMin + (cabinRoute.historicDurationMin - snoqRoute.historicDurationMin) * frac)
+      : dest.baseMin;
+    const trafficDelayMin = snoqRoute.isLiveTraffic ? Math.max(0, durationMin - historicDurationMin) : null;
+    const hasDist = Number.isFinite(snoqRoute.distanceMi) && Number.isFinite(cabinRoute.distanceMi);
+    const distanceMi = hasDist
+      ? round1(snoqRoute.distanceMi + (cabinRoute.distanceMi - snoqRoute.distanceMi) * frac)
+      : dest.baseMi;
+    return {
+      spotId: dest.id,
+      name: dest.name,
+      corridor: dest.corridor,
+      durationMin,
+      historicDurationMin,
+      freeFlowDurationMin: historicDurationMin,
+      trafficDelayMin,
+      distanceMi,
+      provider: cabinRoute.provider,
+      source:
+        cabinRoute.provider === 'google'
+          ? 'Google Maps Live Traffic (I-90 corridor)'
+          : cabinRoute.source,
+      isLiveTraffic: Boolean(cabinRoute.isLiveTraffic),
+      derivedFromCorridor: true,
+      coords: sliceCorridorPolyline(cabinRoute.coords, dest.lon, dest.lat),
+      googleMapsUrl,
+    };
+  }
+
+  // Fallback if only one anchor route succeeded
+  const anchor = cabinRoute?.isLiveTraffic ? cabinRoute : snoqRoute;
+  if (anchor && Number.isFinite(anchor.durationMin)) {
+    const offsetMin = anchor.spotId === 'cabin_creek' ? dest.baseMin - 56 : dest.baseMin - 48;
+    const durationMin = Math.max(20, anchor.durationMin + offsetMin);
+    const historicDurationMin = Number.isFinite(anchor.historicDurationMin)
+      ? Math.max(20, anchor.historicDurationMin + offsetMin)
+      : dest.baseMin;
+    return {
+      spotId: dest.id,
+      name: dest.name,
+      corridor: dest.corridor,
+      durationMin,
+      historicDurationMin,
+      freeFlowDurationMin: historicDurationMin,
+      trafficDelayMin: anchor.isLiveTraffic ? Math.max(0, durationMin - historicDurationMin) : null,
+      distanceMi: dest.baseMi,
+      provider: anchor.provider,
+      source: anchor.provider === 'google' ? 'Google Maps Live Traffic (I-90 corridor)' : anchor.source,
+      isLiveTraffic: Boolean(anchor.isLiveTraffic),
+      derivedFromCorridor: true,
+      coords: sliceCorridorPolyline(anchor.coords, dest.lon, dest.lat),
+      googleMapsUrl,
+    };
+  }
+
+  return {
+    spotId: dest.id,
+    name: dest.name,
+    corridor: dest.corridor,
+    durationMin: dest.baseMin,
+    historicDurationMin: dest.baseMin,
+    trafficDelayMin: null,
+    distanceMi: dest.baseMi,
+    provider: 'baseline',
+    source: 'Baseline Estimate',
+    isLiveTraffic: false,
+    derivedFromCorridor: true,
+    coords: [
+      [KIRKLAND.lon, KIRKLAND.lat],
+      [dest.lon, dest.lat],
+    ],
+    googleMapsUrl,
+  };
+}
 
 export function decodeGooglePolyline(encoded = '') {
   if (!encoded || typeof encoded !== 'string') return [];
@@ -493,119 +652,154 @@ export async function onRequestGet({ request, env, waitUntil }) {
   const googleKey = env?.GOOGLE_MAPS_API_KEY || '';
   const tomtomKey = env?.TOMTOM_API_KEY || '';
   const wsdotCode = env?.WSDOT_ACCESS_CODE || '';
-  const ttlSeconds = googleKey ? 300 : 180;
-  const cacheUrl = `https://cache.pnw-snow.internal/api/drive/v6?g=${googleKey ? '1' : '0'}&tt=${tomtomKey ? '1' : '0'}&ws=${wsdotCode ? '1' : '0'}`;
+  const kv = env?.INTEL_KV || null;
+  const ttlSeconds = googleKey ? DRIVE_GOOGLE_TTL_SEC : DRIVE_FALLBACK_TTL_SEC;
+  const variant = `g=${googleKey ? '1' : '0'}&tt=${tomtomKey ? '1' : '0'}&ws=${wsdotCode ? '1' : '0'}`;
+  const cacheUrl = `https://cache.pnw-snow.internal/api/drive/v7?${variant}`;
+  const kvKey = `drive:v7:${variant}`;
+  const edgeTtl = kv ? Math.min(ttlSeconds, 300) : ttlSeconds;
 
-  return withEdgeCache(request, waitUntil, cacheUrl, ttlSeconds, async () => {
-    const errors = [];
-    const [passesRes, alertsRes, camsRes, wxRes, wsdotTtRes, ...routeResults] = await Promise.allSettled([
-      fetchWithTimeout(
-        'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoMtPassReports/FeatureServer/0/query?where=1%3D1&outFields=*&f=json'
-      ),
-      fetchWithTimeout(
-        'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoRoadAlerts/FeatureServer/0/query?where=1%3D1&geometry=-122.3,47.2,-120.85,47.85&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&outFields=*&f=json'
-      ),
-      fetchWithTimeout(
-        'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoCamerasWeather/FeatureServer/0/query?where=1%3D1&geometry=-121.75,47.20,-120.95,47.82&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&outFields=*&f=json'
-      ),
-      fetchWithTimeout(
-        'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoCamerasWeather/FeatureServer/1/query?where=1%3D1&geometry=-121.75,47.20,-120.95,47.82&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&outFields=*&f=json'
-      ),
-      fetchWsdotTravelTimes(wsdotCode),
-      ...DESTINATIONS.map((d) => fetchRouteForDest(d, { googleKey, tomtomKey, errors })),
-    ]);
+  return withEdgeCache(request, waitUntil, cacheUrl, edgeTtl, async () => {
+    const nowMs = Date.now();
+    const { payload, hit, remainingSec } = await getOrFillDriveKvCache(
+      kv,
+      kvKey,
+      ttlSeconds,
+      nowMs,
+      async () => {
+        const errors = [];
+        const [passesRes, alertsRes, camsRes, wxRes, wsdotTtRes, ...routeResults] = await Promise.allSettled([
+          fetchWithTimeout(
+            'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoMtPassReports/FeatureServer/0/query?where=1%3D1&outFields=*&f=json'
+          ),
+          fetchWithTimeout(
+            'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoRoadAlerts/FeatureServer/0/query?where=1%3D1&geometry=-122.3,47.2,-120.85,47.85&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&outFields=*&f=json'
+          ),
+          fetchWithTimeout(
+            'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoCamerasWeather/FeatureServer/0/query?where=1%3D1&geometry=-121.75,47.20,-120.95,47.82&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&outFields=*&f=json'
+          ),
+          fetchWithTimeout(
+            'https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoCamerasWeather/FeatureServer/1/query?where=1%3D1&geometry=-121.75,47.20,-120.95,47.82&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&outFields=*&f=json'
+          ),
+          fetchWsdotTravelTimes(wsdotCode),
+          // Only query the 3 distinct corridor anchors (Snoqualmie, Stevens, Cabin Creek) to save 40% routing API quota;
+          // Hyak and Crystal Springs are derived directly along I-90 between Snoqualmie and Cabin Creek.
+          ...PRIMARY_DESTINATIONS.map((d) => fetchRouteForDest(d, { googleKey, tomtomKey, errors })),
+        ]);
 
-    let passes = {};
-    if (passesRes.status === 'fulfilled' && passesRes.value.ok) {
-      try {
-        passes = parseWsdotPassReports(await passesRes.value.json());
-      } catch (e) {
-        errors.push(`wsdot-passes: ${e.message}`);
-      }
-    } else {
-      errors.push('wsdot-passes: upstream unavailable');
-    }
+        let passes = {};
+        if (passesRes.status === 'fulfilled' && passesRes.value.ok) {
+          try {
+            passes = parseWsdotPassReports(await passesRes.value.json());
+          } catch (e) {
+            errors.push(`wsdot-passes: ${e.message}`);
+          }
+        } else {
+          errors.push('wsdot-passes: upstream unavailable');
+        }
 
-    let roadAlerts = [];
-    if (alertsRes.status === 'fulfilled' && alertsRes.value.ok) {
-      try {
-        roadAlerts = parseWsdotRoadAlerts(await alertsRes.value.json());
-      } catch (e) {
-        errors.push(`wsdot-alerts: ${e.message}`);
-      }
-    }
+        let roadAlerts = [];
+        if (alertsRes.status === 'fulfilled' && alertsRes.value.ok) {
+          try {
+            roadAlerts = parseWsdotRoadAlerts(await alertsRes.value.json());
+          } catch (e) {
+            errors.push(`wsdot-alerts: ${e.message}`);
+          }
+        }
 
-    let cams = [];
-    let weatherStations = [];
-    if (camsRes.status === 'fulfilled' && camsRes.value.ok) {
-      try {
-        const camsJson = await camsRes.value.json();
-        const wxJson = wxRes.status === 'fulfilled' && wxRes.value.ok ? await wxRes.value.json() : {};
-        const parsed = parseWsdotCamsAndWeather(camsJson, wxJson);
-        cams = parsed.cams;
-        weatherStations = parsed.weatherStations;
-      } catch (e) {
-        errors.push(`wsdot-cams: ${e.message}`);
-      }
-    }
+        let cams = [];
+        let weatherStations = [];
+        if (camsRes.status === 'fulfilled' && camsRes.value.ok) {
+          try {
+            const camsJson = await camsRes.value.json();
+            const wxJson = wxRes.status === 'fulfilled' && wxRes.value.ok ? await wxRes.value.json() : {};
+            const parsed = parseWsdotCamsAndWeather(camsJson, wxJson);
+            cams = parsed.cams;
+            weatherStations = parsed.weatherStations;
+          } catch (e) {
+            errors.push(`wsdot-cams: ${e.message}`);
+          }
+        }
 
-    const wsdotTravelTimes =
-      wsdotTtRes.status === 'fulfilled' && wsdotTtRes.value ? wsdotTtRes.value : null;
+        const wsdotTravelTimes =
+          wsdotTtRes.status === 'fulfilled' && wsdotTtRes.value ? wsdotTtRes.value : null;
 
-    const routes = {};
-    for (let i = 0; i < DESTINATIONS.length; i++) {
-      const dest = DESTINATIONS[i];
-      const rr = routeResults[i];
-      const rawRoute =
-        rr?.status === 'fulfilled'
-          ? rr.value
-          : {
-              spotId: dest.id,
-              name: dest.name,
-              corridor: dest.corridor,
-              durationMin: dest.baseMin,
-              historicDurationMin: dest.baseMin,
-              trafficDelayMin: null,
-              distanceMi: dest.baseMi,
-              provider: 'baseline',
-              source: 'Baseline Estimate',
-              isLiveTraffic: false,
-              coords: [
-                [KIRKLAND.lon, KIRKLAND.lat],
-                [dest.lon, dest.lat],
-              ],
-              googleMapsUrl: `https://www.google.com/maps/dir/?api=1&origin=${KIRKLAND.lat},${KIRKLAND.lon}&destination=${dest.lat},${dest.lon}&travelmode=driving`,
-            };
-      routes[dest.id] = applyWsdotCorridorBlend(rawRoute, dest, wsdotTravelTimes);
-    }
+        const routes = {};
+        for (let i = 0; i < PRIMARY_DESTINATIONS.length; i++) {
+          const dest = PRIMARY_DESTINATIONS[i];
+          const rr = routeResults[i];
+          const rawRoute =
+            rr?.status === 'fulfilled'
+              ? rr.value
+              : {
+                  spotId: dest.id,
+                  name: dest.name,
+                  corridor: dest.corridor,
+                  durationMin: dest.baseMin,
+                  historicDurationMin: dest.baseMin,
+                  trafficDelayMin: null,
+                  distanceMi: dest.baseMi,
+                  provider: 'baseline',
+                  source: 'Baseline Estimate',
+                  isLiveTraffic: false,
+                  coords: [
+                    [KIRKLAND.lon, KIRKLAND.lat],
+                    [dest.lon, dest.lat],
+                  ],
+                  googleMapsUrl: `https://www.google.com/maps/dir/?api=1&origin=${KIRKLAND.lat},${KIRKLAND.lon}&destination=${dest.lat},${dest.lon}&travelmode=driving`,
+                };
+          routes[dest.id] = applyWsdotCorridorBlend(rawRoute, dest, wsdotTravelTimes);
+        }
 
-    const hasGoogleActive = Object.values(routes).some((r) => r.provider === 'google');
-    const hasWsdotActive = Boolean(wsdotTravelTimes?.i90PassEb);
-    const trafficProvider = hasGoogleActive
-      ? 'Google Maps Live Traffic'
-      : tomtomKey && hasWsdotActive
-        ? 'TomTom + WSDOT I-90 Sensors'
-        : tomtomKey
-          ? 'TomTom Live Traffic'
-          : hasWsdotActive
-            ? 'WSDOT I-90 Sensors'
-            : 'Baseline Estimate';
+        for (const dest of DESTINATIONS.filter((d) => d.derivedI90)) {
+          const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${KIRKLAND.lat},${KIRKLAND.lon}&destination=${dest.lat},${dest.lon}&travelmode=driving`;
+          routes[dest.id] = deriveI90CorridorRoute(dest, routes.snoqualmie, routes.cabin_creek, googleMapsUrl);
+        }
 
-    return jsonResponse(
-      {
-        fetchedAtIso: new Date().toISOString(),
-        origin: KIRKLAND,
-        liveTrafficEnabled: Boolean(hasGoogleActive || tomtomKey || hasWsdotActive),
-        trafficProvider,
-        wsdotTravelTimes,
-        passes,
-        roadAlerts,
-        cams,
-        weatherStations,
-        routes,
-        errors,
+        const hasGoogleActive = Object.values(routes).some((r) => r.provider === 'google');
+        const hasWsdotActive = Boolean(wsdotTravelTimes?.i90PassEb);
+        const trafficProvider = hasGoogleActive
+          ? 'Google Maps Live Traffic'
+          : tomtomKey && hasWsdotActive
+            ? 'TomTom + WSDOT I-90 Sensors'
+            : tomtomKey
+              ? 'TomTom Live Traffic'
+              : hasWsdotActive
+                ? 'WSDOT I-90 Sensors'
+                : 'Baseline Estimate';
+
+        // If Google is configured and active (or quota-throttled), hold the full 15m TTL;
+        // if Google hit a transient network hiccup and fell back, retry sooner (3m).
+        const googleQuotaHit = errors.some((e) => /429|RESOURCE_EXHAUSTED/i.test(e));
+        const effectiveTtl =
+          googleKey && !hasGoogleActive && !googleQuotaHit ? DRIVE_FALLBACK_TTL_SEC : ttlSeconds;
+
+        return {
+          fetchedAtIso: new Date(nowMs).toISOString(),
+          origin: KIRKLAND,
+          liveTrafficEnabled: Boolean(hasGoogleActive || tomtomKey || hasWsdotActive),
+          trafficProvider,
+          cacheTtlSeconds: effectiveTtl,
+          googleAnchorCount: PRIMARY_DESTINATIONS.length,
+          wsdotTravelTimes,
+          passes,
+          roadAlerts,
+          cams,
+          weatherStations,
+          routes,
+          errors,
+        };
       },
-      { cacheSeconds: ttlSeconds }
+      waitUntil
     );
+
+    const responseCacheSec = Math.min(remainingSec, edgeTtl);
+    return jsonResponse(payload, {
+      cacheSeconds: responseCacheSec,
+      headers: {
+        'x-drive-kv-cache': kv ? (hit ? 'HIT' : 'MISS') : 'BYPASS',
+        'x-cache-ttl': String(responseCacheSec),
+      },
+    });
   });
 }

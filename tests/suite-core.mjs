@@ -41,12 +41,15 @@ import {
 import { sanitizeRedditCachePayload } from '../functions/api/intel/reddit-cache.js';
 import { parseNwsAlerts, ALERTS_TTL_SEC } from '../functions/api/alerts.js';
 import {
+  DRIVE_GOOGLE_TTL_SEC,
   parseWsdotPassReports,
   parseWsdotCamsAndWeather,
   parseWsdotTravelTimes,
   applyWsdotCorridorBlend,
   decodeGooglePolyline,
   parseGoogleComputeRoutes,
+  deriveI90CorridorRoute,
+  getOrFillDriveKvCache,
 } from '../functions/api/drive.js';
 import { parseOpenMeteoForecast } from '../functions/api/forecast.js';
 import { isAllowedCamUrl, sniffImageContentType } from '../functions/api/cam-proxy.js';
@@ -820,6 +823,83 @@ export const TEST_CASES = [
         'https://www.google.com/maps/dir/?api=1'
       );
       assertEqual(parsedG.durationMin, 77, '4620s -> 77m');
+
+      // 6) I-90 corridor derivation (Hyak & Crystal Springs derived from Snoqualmie + Cabin Creek to cut API calls by 40%)
+      const gSnoq = {
+        spotId: 'snoqualmie',
+        durationMin: 83,
+        historicDurationMin: 53,
+        distanceMi: 50.8,
+        provider: 'google',
+        source: 'Google Maps Live Traffic',
+        isLiveTraffic: true,
+        coords: [[-122.196, 47.675], [-121.414, 47.420]],
+      };
+      const gCabin = {
+        spotId: 'cabin_creek',
+        durationMin: 102,
+        historicDurationMin: 62,
+        distanceMi: 62.0,
+        provider: 'google',
+        source: 'Google Maps Live Traffic',
+        isLiveTraffic: true,
+        coords: [[-122.196, 47.675], [-121.414, 47.420], [-121.391, 47.392], [-121.319, 47.307], [-121.289, 47.297]],
+      };
+      const dHyak = deriveI90CorridorRoute(
+        { id: 'hyak', name: 'Hyak Sno-Park', corridor: 'I-90', lat: 47.3924, lon: -121.391, baseMin: 50, baseMi: 53.3, corridorFraction: 0.223 },
+        gSnoq,
+        gCabin,
+        'https://www.google.com/maps/dir/?api=1'
+      );
+      assertEqual(dHyak.durationMin, 87, 'Hyak interpolated between Snoq 83m and Cabin 102m -> 87m');
+      assertEqual(dHyak.historicDurationMin, 55, 'Hyak historic baseline -> 55m');
+      assertEqual(dHyak.trafficDelayMin, 32, 'Hyak delay -> +32m');
+      assertEqual(dHyak.derivedFromCorridor, true, 'marked derivedFromCorridor');
+      assertEqual(dHyak.coords.length, 3, 'Hyak polyline sliced from Cabin Creek corridor');
+
+      const dCrystal = deriveI90CorridorRoute(
+        { id: 'crystal_springs', name: 'Crystal Springs', corridor: 'I-90', lat: 47.3073, lon: -121.3186, baseMin: 57, baseMi: 61.6, corridorFraction: 0.98 },
+        gSnoq,
+        gCabin,
+        'https://www.google.com/maps/dir/?api=1'
+      );
+      assertEqual(dCrystal.durationMin, 102, 'Crystal Springs matches adjacent Cabin Creek corridor -> 102m');
+      assertEqual(dCrystal.coords.length, 4, 'Crystal Springs polyline sliced from Cabin Creek corridor');
+
+      // 7) 15-minute global Cloudflare KV cache deduplicates calls across PoPs and refreshes after expiry
+      assertEqual(DRIVE_GOOGLE_TTL_SEC, 900, 'Google Routes KV TTL is 15 minutes (900s)');
+      const kvMap = new Map();
+      const mockKv = {
+        async get(k, type) {
+          const raw = kvMap.get(k);
+          if (!raw) return null;
+          return type === 'json' ? JSON.parse(raw) : raw;
+        },
+        async put(k, v) {
+          kvMap.set(k, v);
+        },
+      };
+      let producerCalls = 0;
+      const baseMs = Date.parse('2026-12-24T20:00:00Z');
+      const r1 = await getOrFillDriveKvCache(mockKv, 'drive:test', 900, baseMs, async () => {
+        producerCalls++;
+        return { trafficProvider: 'Google Maps Live Traffic', cacheTtlSeconds: 900, seq: producerCalls };
+      });
+      assertEqual(r1.hit, false, 'first call misses KV');
+      assertEqual(producerCalls, 1, 'producer invoked once on miss');
+      const r2 = await getOrFillDriveKvCache(mockKv, 'drive:test', 900, baseMs + 600_000, async () => {
+        producerCalls++;
+        return { seq: producerCalls };
+      });
+      assertEqual(r2.hit, true, 'call at +10m hits shared KV cache');
+      assertEqual(producerCalls, 1, 'producer NOT re-invoked during 15m TTL');
+      assertEqual(r2.remainingSec, 300, 'remaining TTL is 300s at +10m');
+      const r3 = await getOrFillDriveKvCache(mockKv, 'drive:test', 900, baseMs + 901_000, async () => {
+        producerCalls++;
+        return { trafficProvider: 'Google Maps Live Traffic', cacheTtlSeconds: 900, seq: producerCalls };
+      });
+      assertEqual(r3.hit, false, 'call after 15m refreshes KV cache');
+      assertEqual(producerCalls, 2, 'producer re-invoked after 15m expiry');
       assertEqual(parsedG.historicDurationMin, 48, '2880s -> 48m');
       assertEqual(parsedG.trafficDelayMin, 29, '77 - 48 = +29m delay');
       assertEqual(parsedG.provider, 'google');
