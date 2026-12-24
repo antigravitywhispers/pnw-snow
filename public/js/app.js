@@ -1039,14 +1039,14 @@ function renderNowTab() {
             const driveMin = g.snap.driveRoute ? `${g.snap.driveRoute.durationMin} min` : `${g.snap.baselineDriveMin} min`;
             return `<article class="glance-row opt-b-card ${isSel ? 'active' : ''}" data-now-subtab="${esc(g.key)}" tabindex="0" role="button" aria-label="View ${esc(g.title)} details">
               <div class="opt-b-head">
-                <div class="opt-b-head-left">
-                  <span class="status-glyph ${esc(st.cls)}" title="${esc(st.note)}" aria-label="${esc(st.note)}">${st.glyph}</span>
-                  <div style="min-width:0">
+                <span class="status-glyph ${esc(st.cls)}" title="${esc(st.note)}" aria-label="${esc(st.note)}">${st.glyph}</span>
+                <div class="opt-b-head-body">
+                  <div class="opt-b-title-row">
                     <div class="opt-b-title">${esc(g.title)}</div>
-                    <div class="opt-b-sub"><span class="status-inline status-${esc(st.tone || 'unknown')}">${esc(st.note)}</span>${g.snap.closesAt ? ` · <span class="closes-inline" data-glance-closes="${esc(g.key)}">Closes ${esc(g.snap.closesAt)}</span>` : ''} · ${esc(fmtTemp(g.snap.tempF, state.unitSystem))} · <span class="eta-inline ${esc(g.snap.driveEta.etaCls)}" title="${esc(g.snap.driveEta.title)}">${esc(driveMin)}</span></div>
+                    ${renderSnowQualityChip(g.snap)}
                   </div>
+                  <div class="opt-b-sub"><span class="status-inline status-${esc(st.tone || 'unknown')}">${esc(st.note)}</span>${g.snap.closesAt ? ` · <span class="closes-inline" data-glance-closes="${esc(g.key)}">Closes ${esc(g.snap.closesAt)}</span>` : ''} · ${esc(fmtTemp(g.snap.tempF, state.unitSystem))} · <span class="eta-inline ${esc(g.snap.driveEta.etaCls)}" title="${esc(g.snap.driveEta.title)}">${esc(driveMin)}</span></div>
                 </div>
-                ${renderSnowQualityChip(g.snap)}
               </div>
 
               <div class="opt-b-viz">

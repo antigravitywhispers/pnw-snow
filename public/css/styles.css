@@ -1115,6 +1115,7 @@ a:hover {
 
 .status-inline {
   font-weight: 800;
+  white-space: nowrap;
 }
 .status-inline.status-green { color: var(--green); }
 .status-inline.status-yellow { color: var(--yellow); }
@@ -1315,27 +1316,47 @@ a:hover {
 .opt-b-head {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
   gap: 8px;
+  width: 100%;
 }
 
-.opt-b-head-left {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
+.opt-b-head-body {
+  flex: 1;
   min-width: 0;
+}
+
+.opt-b-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.opt-b-title-row .badge {
+  flex-shrink: 0;
 }
 
 .opt-b-title {
   font-weight: 800;
   font-size: 0.92rem;
   line-height: 1.2;
+  min-width: 0;
 }
 
 .opt-b-sub {
-  font-size: 0.72rem;
+  font-size: clamp(0.68rem, 3.05vw, 0.73rem);
   color: var(--muted);
-  margin-top: 2px;
+  margin-top: 3px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.closes-inline,
+.eta-inline {
+  white-space: nowrap;
 }
 
 .opt-b-viz {
