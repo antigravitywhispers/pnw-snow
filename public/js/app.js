@@ -916,7 +916,7 @@ function renderNowTab() {
               (s) => `<div class="pass-box">
                 <div style="display:flex;justify-content:space-between;gap:6px;align-items:center">
                   <strong>${esc(s.shortName)}</strong>
-                  <span class="eta-pill eta-sm ${esc(s.driveEta.etaCls)}" title="${esc(s.driveEta.title)}">${s.driveRoute ? `${s.driveRoute.durationMin}m` : `${s.baselineDriveMin}m`}</span>
+                  <span class="eta-pill eta-sm ${esc(s.driveEta.etaCls)}" title="${esc(s.driveEta.title)}">${s.driveRoute ? `${s.driveRoute.durationMin} min` : `${s.baselineDriveMin} min`}</span>
                 </div>
                 <div style="font-weight:800;margin-top:3px">${esc(fmtSnow(s.snow24In, state.unitSystem))} <span class="small muted">24h</span> · ${esc(fmtDepth(s.baseDepthIn, state.unitSystem))} <span class="small muted">base</span></div>
                 <div class="small muted">Temp ${esc(fmtTemp(s.tempF, state.unitSystem))} · ${esc(s.driveStatus.badge)}</div>
@@ -1029,7 +1029,7 @@ function renderNowTab() {
             const s24 = Math.max(0, Number(g.snap.snow24In) || 0);
             const s12 = Math.max(0, Number(g.snap.snow12In) || 0);
             const isSel = subTab === g.key;
-            const driveMin = g.snap.driveRoute ? `${g.snap.driveRoute.durationMin}m` : `${g.snap.baselineDriveMin}m`;
+            const driveMin = g.snap.driveRoute ? `${g.snap.driveRoute.durationMin} min` : `${g.snap.baselineDriveMin} min`;
             return `<article class="glance-row opt-b-card ${isSel ? 'active' : ''}" data-now-subtab="${esc(g.key)}" tabindex="0" role="button" aria-label="View ${esc(g.title)} details">
               <div class="opt-b-head">
                 <div class="opt-b-head-left">
@@ -1047,10 +1047,10 @@ function renderNowTab() {
               </div>
 
               <div class="opt-b-metrics">
-                <div class="num-cell"><div class="k">Base</div><div class="v">${esc(fmtDepth(g.snap.baseDepthIn, state.unitSystem))}</div></div>
-                <div class="num-cell"><div class="k">48h</div><div class="v">${esc(fmtSnow(s48, state.unitSystem))}</div></div>
-                <div class="num-cell ${s24 >= 6 ? 'hi' : ''}"><div class="k">24h</div><div class="v">${esc(fmtSnow(s24, state.unitSystem))}</div></div>
-                <div class="num-cell ${s12 >= 3 ? 'hi' : ''}"><div class="k">12h</div><div class="v">${esc(fmtSnow(s12, state.unitSystem))}</div></div>
+                <div class="num-cell num-cell-base"><div class="k">Base</div><div class="v">${esc(fmtDepth(g.snap.baseDepthIn, state.unitSystem))}</div></div>
+                <div class="num-cell num-cell-48"><div class="k">48h</div><div class="v">${esc(fmtSnow(s48, state.unitSystem))}</div></div>
+                <div class="num-cell num-cell-24 ${s24 >= 6 ? 'hi' : ''}"><div class="k">24h</div><div class="v">${esc(fmtSnow(s24, state.unitSystem))}</div></div>
+                <div class="num-cell num-cell-12 ${s12 >= 3 ? 'hi' : ''}"><div class="k">12h</div><div class="v">${esc(fmtSnow(s12, state.unitSystem))}</div></div>
               </div>
             </article>`;
           })
