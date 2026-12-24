@@ -13,5 +13,6 @@
 
 ## Verification & Push Policy
 - Run unit/parser tests and deterministic `?demo=1` mobile (`390x844`) + desktop (`1280x800`) Daylight & Dusk UI/UX checks before pushing.
+- For any map or `<iframe>` embed change, verify framing on the widest/longest route variant (e.g., Kirkland → Stevens Pass) at narrow mobile width (`360–390px`) — including on the live embed when omitted in `?demo=1` — so pins, full route geometry, and floating ETA labels never clip before shipping.
 - Push directly to `main` (which auto-deploys Cloudflare Pages) immediately after unit and UI/UX verification pass.
 - After pushing, spot-check deployed `/api/*` endpoints with `curl -s` and confirm live rendering.
