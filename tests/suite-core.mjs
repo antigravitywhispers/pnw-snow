@@ -7,6 +7,7 @@ import {
   recommendDiscipline,
   evaluateDriveStatus,
   classifyDriveEta,
+  extractCriticalOpsAlerts,
   evaluateTravelWindowHazards,
   buildWeeklyPlan,
   findForecastWindows,
@@ -795,7 +796,104 @@ export const TEST_CASES = [
         summitElevFt: 5845,
         freezingLevelFt: 2559,
       });
-      assert(stevensSvg.includes('id="mtn-clip-stevens"'), 'distinct clipPath id for Stevens');
+      assertEqual(stevensSvg.includes('id="mtn-clip-stevens"'), true, 'distinct clipPath id for Stevens');
+    },
+  },
+  {
+    // Verify extractCriticalOpsAlerts highlights power outages, early closures, blocked XC lots, pass closures,
+    // and high-signal Reddit ops issues while filtering stale posts, resolved notices, and duplicate weather warnings.
+    name: 'extractCriticalOpsAlerts surfaces active disruptions without stale or weather-only false positives',
+    async fn() {
+      const nowMs = Date.parse('2026-12-24T21:20:00Z');
+      const alerts = extractCriticalOpsAlerts({
+        nowMs,
+        resorts: {
+          snoqualmie: {
+            dailyReport: {
+              title: 'Summit at Snoqualmie Mountain Report',
+              updatedIso: '2026-12-24T20:10:00Z',
+              text:
+                'Thursday, December 24, 2026\nNoon Update\nSummit West will remain closed today due to the power outage. Summit Central will close at 3 pm.\nFriday, December 18, 2026\nCountdown to winter!',
+            },
+          },
+          stevens: {
+            dailyReport: {
+              // 3 days old AND resolved ("power is restored") -> must NOT trigger!
+              title: 'Operations Update: Dec. 21, 2026',
+              updatedIso: '2026-12-24T20:10:00Z',
+              text: 'Hello Everyone! First off, power is restored and we are planning for normal operations tomorrow (12/22).',
+            },
+          },
+        },
+        grooming: {
+          reports: [
+            {
+              timestampIso: '2026-12-24T18:03:00Z',
+              text: 'UPDATE: tree has fallen bringing down the powerlines this morning blocking the plow from accessing the parking lots.',
+            },
+          ],
+        },
+        drive: {
+          passes: {
+            snoqualmie: { roadCondition: 'Compact snow and ice', eastbound: 'Chains required except AWD', westbound: 'Chains required except AWD' },
+            stevens: { roadCondition: 'Compact snow and ice', eastbound: 'Chains required except AWD', westbound: 'Chains required except AWD' },
+          },
+        },
+        intelBriefing: {
+          generatedAt: '2026-12-24T19:09:19Z',
+          redditIssues: [
+            {
+              spotId: 'stevens',
+              severity: 'high',
+              title: 'r/stevenspass: Another power outage reported',
+              summary: 'A morning post reports another power outage at Stevens Pass. Verify official lift status.',
+              subreddit: 'r/stevenspass',
+              postedAgo: '4h ago',
+            },
+            {
+              spotId: 'stevens',
+              severity: 'medium',
+              title: 'r/stevenspass: Dec 25 parking sold out',
+              summary: 'Christmas Day (Dec 25) parking passes are sold out.',
+              subreddit: 'r/stevenspass',
+              postedAgo: '1d ago',
+            },
+            {
+              // Duplicate NWS Winter Storm Warning with no ops disruption -> must be filtered out!
+              spotId: 'snoqualmie',
+              severity: 'high',
+              title: 'r/SummitAtSnoqualmie: Winter Storm Warning through Dec 25',
+              summary: 'Posts highlight a Winter Storm Warning with 35 to 56 inches of snow.',
+              subreddit: 'r/SummitAtSnoqualmie',
+              postedAgo: '1d ago',
+            },
+          ],
+        },
+      });
+
+      assert(alerts.some((a) => a.spotId === 'snoqualmie' && a.source === 'Official Report' && /3 pm/i.test(a.text) && /power/i.test(a.label)), 'surfaces Snoqualmie official power outage + 3 pm close');
+      assert(alerts.some((a) => a.spotId === 'xc' && a.source === 'Kongsbergers' && /powerlines/i.test(a.text)), 'surfaces Kongsbergers downed powerlines blocking plow');
+      assert(alerts.some((a) => a.spotId === 'stevens' && a.topic === 'power' && /r\/stevenspass/.test(a.source)), 'surfaces Stevens fresh Reddit power outage');
+      assert(alerts.some((a) => a.spotId === 'stevens' && a.topic === 'parking'), 'surfaces Stevens parking sold out');
+      assert(!alerts.some((a) => a.spotId === 'stevens' && a.source === 'Official Report'), 'ignores stale Dec 21 Stevens resolved power post');
+      assert(!alerts.some((a) => /Winter Storm Warning/i.test(a.text)), 'filters plain NWS weather warning duplicate');
+
+      // Active highway closure triggers top priority Pass Closed alert
+      const closedAlerts = extractCriticalOpsAlerts({
+        nowMs,
+        drive: { passes: { stevens: { roadCondition: 'Closed due to avalanche control', eastbound: 'Closed', westbound: 'Closed' } } },
+      });
+      assertEqual(closedAlerts.length, 1, 'surfaces highway pass closure');
+      assertEqual(closedAlerts[0].topic, 'pass_closed');
+
+      // Normal clear day with resolved/normal reports -> empty array (banner stays hidden)
+      const quietAlerts = extractCriticalOpsAlerts({
+        nowMs,
+        resorts: {
+          snoqualmie: { dailyReport: { updatedIso: '2026-12-24T17:00:00Z', text: 'Thursday, December 24, 2026\nGreat groomed corduroy across all lifts today!' } },
+        },
+      });
+      assertEqual(quietAlerts.length, 0, 'normal day emits zero critical ops alerts');
     },
   },
   {

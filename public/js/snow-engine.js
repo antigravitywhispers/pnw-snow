@@ -1730,3 +1730,221 @@ export function classifyDriveEta(route, baselineMin = 60) {
     title: `${mins} min live (normal traffic vs ~${base}m typical)`,
   };
 }
+
+const MONTH_MAP = {
+  jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3,
+  may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7,
+  sep: 8, sept: 8, september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11,
+};
+
+function parseEmbeddedReportDateMs(text = '') {
+  const m = String(text || '').match(
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2}),?\s+(20\d{2})\b/i
+  );
+  if (!m) return null;
+  const mon = MONTH_MAP[m[1].toLowerCase()];
+  const day = Number(m[2]);
+  const yr = Number(m[3]);
+  if (mon == null || !Number.isFinite(day) || !Number.isFinite(yr)) return null;
+  // Noon Pacific (~20:00 UTC in winter) as a clean same-day anchor
+  return Date.UTC(yr, mon, day, 20, 0, 0);
+}
+
+function getLatestReportSection(text = '') {
+  const raw = String(text || '').replace(/\r\n?/g, '\n').trim();
+  if (!raw) return '';
+  // Stop before a second dated daily entry (e.g. Snoqualmie concatenates prior days below today's update)
+  const dayHeadingRe =
+    /\n\s*(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},?\s+20\d{2}/gi;
+  let cutIdx = -1;
+  let m;
+  while ((m = dayHeadingRe.exec(raw)) !== null) {
+    if (m.index > 30) {
+      cutIdx = m.index;
+      break;
+    }
+  }
+  return (cutIdx > 0 ? raw.slice(0, cutIdx) : raw).slice(0, 1400);
+}
+
+function classifyOpsTopic(txt = '') {
+  const hasPower = /\b(?:power\s+outage|outage|no\s+power|lost\s+power|power\s*lines?|diesel\s+backup|backup\s+power)\b/i.test(txt);
+  const hasEarlyClose = /\b(?:will\s+(?:remain\s+)?close(?:d)?(?:\s+(?:early|today|at\s+\d))?|closing\s+(?:early\s+)?at\s+\d|close\s+at\s+\d{1,2}\s*(?::\d{2})?\s*[ap]\.?m\.?|early\s+clos(?:e|ure)|no\s+night\s+(?:skiing|ops))\b/i.test(txt);
+  const hasClosedArea = /\b(?:remain\s+closed|closed\s+today\s+due\s+to|resort\s+(?:is\s+)?closed|operations?\s+(?:suspended|halted))\b/i.test(txt);
+  const hasParking = /\b(?:parking\s+(?:passes?\s+)?(?:are\s+|is\s+)?sold\s+out|parking\s+(?:is\s+)?full|lots?\s+(?:are\s+)?(?:full|unplowed)|blocking\s+the\s+plow)\b/i.test(txt);
+  const hasAvyHold = /\b(?:avalanche\s+(?:control|mitigation).{0,40}(?:halt|cancel|delay|close)|patrol\s+hold)\b/i.test(txt);
+  const hasLiftHold = /\b(?:lift\s+(?:hold|outage|evacuation|broken|stuck)|wind\s+hold)\b/i.test(txt);
+
+  if (hasPower && (hasEarlyClose || hasClosedArea)) return { topic: 'power', label: 'Power Outage & Early Close', severity: 'critical' };
+  if (hasPower && hasParking) return { topic: 'power', label: 'Power Lines & Lot Blocked', severity: 'critical' };
+  if (hasPower) return { topic: 'power', label: 'Power Outage', severity: 'critical' };
+  if (hasEarlyClose) return { topic: 'closure', label: 'Early Close', severity: 'critical' };
+  if (hasClosedArea) return { topic: 'closure', label: 'Area Closure', severity: 'critical' };
+  if (hasAvyHold) return { topic: 'avalanche', label: 'Avalanche Control Hold', severity: 'warn' };
+  if (hasParking) return { topic: 'parking', label: 'Parking / Lot Alert', severity: 'warn' };
+  if (hasLiftHold) return { topic: 'ops', label: 'Lift / Wind Hold', severity: 'warn' };
+  return null;
+}
+
+function isResolvedOpsSentence(txt = '') {
+  return /\b(?:power\s+(?:is|has\s+been)\s+restored|fully\s+restored|back\s+open|reopened|normal\s+operations?\s+(?:tomorrow|resumed))\b/i.test(txt);
+}
+
+function firstSentenceCompact(text = '', maxLen = 168) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (clean.length <= maxLen) return clean;
+  const sent = clean.match(/^.{24,}?[.!?](?=\s|$)/);
+  if (sent && sent[0].length <= maxLen) return sent[0];
+  return `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+/**
+ * Extract high-signal, non-stale critical operational alerts (power outages, early closures,
+ * highway pass closures, blocked parking lots, avalanche-control halts, sold-out parking)
+ * from official resort reports, XC grooming updates, WSDOT passes, and the active AI/Reddit briefing.
+ * Strictly filters out stale multi-day-old posts, resolved notices ("power is restored"),
+ * and duplicate plain NWS weather warnings already shown in the Weather Alerts strip.
+ */
+export function extractCriticalOpsAlerts({
+  resorts = null,
+  grooming = null,
+  drive = null,
+  intelBriefing = null,
+  nowMs = Date.now(),
+} = {}) {
+  const alerts = [];
+  const seen = new Set();
+  const addUnique = (item) => {
+    const key = `${item.spotId}|${item.topic}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    alerts.push(item);
+  };
+
+  // 1) Active WSDOT highway pass closures (closed roads only — regular chain rules live on Drive)
+  const passEntries = [
+    { spotId: 'snoqualmie', tag: 'I-90 Snoqualmie Pass', p: drive?.passes?.snoqualmie },
+    { spotId: 'stevens', tag: 'US-2 Stevens Pass', p: drive?.passes?.stevens },
+  ];
+  for (const { spotId, tag, p } of passEntries) {
+    if (!p) continue;
+    const combined = [p.roadCondition, p.eastbound, p.westbound].filter(Boolean).join(' · ');
+    if (/\bclosed\b/i.test(combined) && !/\bopen\b/i.test(p.roadCondition || '')) {
+      addUnique({
+        spotId,
+        topic: 'pass_closed',
+        severity: 'critical',
+        label: 'Highway Pass Closed',
+        tag,
+        source: 'WSDOT Live',
+        text: firstSentenceCompact(combined, 165),
+        priority: 1,
+      });
+    }
+  }
+
+  // 2) Official resort reports (only same-day / fresh <= 30h updates; ignore resolved notices)
+  const resortList = [
+    { spotId: 'snoqualmie', tag: 'Snoqualmie', r: resorts?.snoqualmie },
+    { spotId: 'stevens', tag: 'Stevens Pass', r: resorts?.stevens },
+  ];
+  for (const { spotId, tag, r } of resortList) {
+    const rep = r?.dailyReport;
+    if (!rep?.text) continue;
+    const latestSection = getLatestReportSection(rep.text);
+    const embeddedMs =
+      parseEmbeddedReportDateMs(rep.title) ?? parseEmbeddedReportDateMs(latestSection.slice(0, 140));
+    const parsedDateIso = rep.dateIso ? Date.parse(rep.dateIso) : NaN;
+    const fallbackUpdated = rep.updatedIso ? Date.parse(rep.updatedIso) : NaN;
+    const reportMs = Number.isFinite(parsedDateIso)
+      ? parsedDateIso
+      : embeddedMs ?? (Number.isFinite(fallbackUpdated) ? fallbackUpdated : null);
+    if (reportMs != null && nowMs - reportMs > 30 * 3600_000) continue;
+
+    // Split into clean sentences and collect only active disruption lines
+    const stripped = latestSection
+      .replace(/^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),[^\n]*\n?/i, '')
+      .replace(/^\s*(?:Morning|Noon|Afternoon|Midday|Evening|Operations)\s+Update\s*\n?/i, '');
+    const sentences = stripped
+      .split(/(?<=[.!?])\s+|\n+/)
+      .map((s) => s.replace(/\s+/g, ' ').trim())
+      .filter((s) => s.length >= 12);
+
+    const matched = [];
+    for (const s of sentences) {
+      if (isResolvedOpsSentence(s)) continue;
+      if (classifyOpsTopic(s)) matched.push(s);
+      if (matched.length >= 2) break;
+    }
+    if (matched.length) {
+      const joined = matched.join(' ');
+      const meta = classifyOpsTopic(joined) || { topic: 'ops', label: 'Operations Alert', severity: 'critical' };
+      addUnique({
+        spotId,
+        topic: meta.topic,
+        severity: meta.severity,
+        label: meta.label,
+        tag,
+        source: 'Official Report',
+        text: firstSentenceCompact(joined, 175),
+        priority: 2,
+      });
+    }
+  }
+
+  // 3) Official XC grooming access/power-line disruptions (fresh <= 30h)
+  const latestGroom = grooming?.reports?.[0];
+  if (latestGroom?.text) {
+    const gMs = latestGroom.timestampIso ? Date.parse(latestGroom.timestampIso) : NaN;
+    if (!Number.isFinite(gMs) || nowMs - gMs <= 30 * 3600_000) {
+      const gText = String(latestGroom.text).replace(/^UPDATE:\s*/i, '').trim();
+      if (!isResolvedOpsSentence(gText)) {
+        const meta = classifyOpsTopic(gText);
+        if (meta && (meta.topic === 'power' || meta.topic === 'parking' || meta.topic === 'closure')) {
+          addUnique({
+            spotId: 'xc',
+            topic: meta.topic,
+            severity: meta.severity,
+            label: meta.label,
+            tag: 'Cabin / Crystal XC',
+            source: 'Kongsbergers',
+            text: firstSentenceCompact(gText, 170),
+            priority: 3,
+          });
+        }
+      }
+    }
+  }
+
+  // 4) Active AI & Reddit briefing operational issues (only if briefing < 24h old; skip plain weather dupes)
+  const genMs = intelBriefing?.generatedAt ? Date.parse(intelBriefing.generatedAt) : NaN;
+  const briefingFresh = !Number.isFinite(genMs) || nowMs - genMs <= 24 * 3600_000;
+  if (briefingFresh && Array.isArray(intelBriefing?.redditIssues)) {
+    const spotLabelMap = { snoqualmie: 'Snoqualmie', stevens: 'Stevens Pass', xc: 'Cabin / Crystal XC' };
+    for (const iss of intelBriefing.redditIssues) {
+      const sev = String(iss.severity || '').toLowerCase();
+      if (sev !== 'high' && sev !== 'medium') continue;
+      const combined = `${iss.title || ''} ${iss.summary || ''}`;
+      if (isResolvedOpsSentence(combined)) continue;
+      const meta = classifyOpsTopic(combined);
+      if (!meta) continue;
+      // Skip items that are purely NWS weather warnings without a concrete ops topic (already in Weather Alerts)
+      const spotId = iss.spotId === 'stevens' || iss.spotId === 'snoqualmie' || iss.spotId === 'xc' ? iss.spotId : 'snoqualmie';
+      const sourceBits = [iss.subreddit || 'Reddit', iss.postedAgo].filter(Boolean).join(' · ');
+      addUnique({
+        spotId,
+        topic: meta.topic,
+        severity: sev === 'high' && meta.severity === 'critical' ? 'critical' : 'warn',
+        label: meta.label,
+        tag: spotLabelMap[spotId] || 'Resort',
+        source: sourceBits || 'AI & Reddit',
+        text: firstSentenceCompact(iss.summary || iss.title, 165),
+        url: iss.url || null,
+        priority: sev === 'high' ? 4 : 5,
+      });
+    }
+  }
+
+  return alerts.sort((a, b) => a.priority - b.priority).slice(0, 4);
+}

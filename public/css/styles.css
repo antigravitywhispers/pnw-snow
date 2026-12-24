@@ -1123,6 +1123,45 @@ a:hover {
 .status-inline.status-red { color: var(--red); }
 .status-inline.status-unknown { color: var(--muted); }
 
+/* Critical Resort & Operational Alerts Card (top of Now tab) */
+.ops-alert-card {
+  border-color: var(--red);
+  background: var(--red-bg);
+}
+
+.ops-alert-title {
+  color: var(--red);
+}
+
+.ops-alert-item {
+  margin-top: 6px;
+  line-height: 1.4;
+}
+
+.ops-alert-spot {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-right: 4px;
+  border-radius: 5px;
+  border: 1px solid var(--red);
+  background: var(--surface);
+  color: var(--red);
+  font-size: 0.68rem;
+  font-weight: 800;
+  cursor: pointer;
+  vertical-align: baseline;
+}
+
+.ops-alert-spot.warn {
+  border-color: var(--orange);
+  color: var(--orange);
+}
+
+.ops-alert-spot:hover {
+  filter: brightness(0.96);
+}
+
 .glance-top {
   display: flex;
   align-items: center;

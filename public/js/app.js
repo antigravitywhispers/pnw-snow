@@ -10,6 +10,7 @@ import {
   recommendDiscipline,
   evaluateDriveStatus,
   classifyDriveEta,
+  extractCriticalOpsAlerts,
   evaluateTravelWindowHazards,
   buildWeeklyPlan,
   findForecastWindows,
@@ -673,6 +674,15 @@ function renderNowTab() {
     .map((m) => ({ meta: m, briefing: briefingsByModel[m.key] || null }))
     .filter((e) => e.briefing);
 
+  // Extract high-signal operational alerts (power outages, early closures, pass closures, blocked lots, parking sold out)
+  const criticalOpsAlerts = extractCriticalOpsAlerts({
+    resorts: state.data.resorts?.resorts || null,
+    grooming,
+    drive: state.data.drive || null,
+    intelBriefing: briefing,
+    nowMs: state.nowMs,
+  });
+
   // Deduplicate identical alerts across both passes
   const uniqueAlerts = [];
   const seenEvents = new Set();
@@ -993,6 +1003,26 @@ function renderNowTab() {
   };
 
   root.innerHTML = `
+    <!-- Critical Resort & Operational Alerts Strip (Power Outages, Early Closures, Pass Closures, Blocked Lots) -->
+    ${
+      criticalOpsAlerts.length
+        ? `<div class="card ops-alert-card" id="ops-alerts-card">
+            <div class="card-header" style="margin-bottom:4px">
+              <h2 class="card-title ops-alert-title">🚨 Critical Resort &amp; Ops Alerts</h2>
+              <a class="btn-secondary" href="#intel-card">AI Briefing ↓</a>
+            </div>
+            ${criticalOpsAlerts
+              .map(
+                (a) => `<div class="small ops-alert-item">
+                  <button type="button" class="ops-alert-spot ${a.severity === 'critical' ? 'crit' : 'warn'}" data-now-subtab="${esc(a.spotId)}" title="Switch to ${esc(a.tag)} details">${esc(a.tag)}</button>
+                  <strong>${esc(a.label)}</strong> <span class="muted">(${esc(a.source)})</span>: ${esc(a.text)}
+                </div>`
+              )
+              .join('')}
+          </div>`
+        : ''
+    }
+
     <!-- Active Weather / Storm Alerts Strip -->
     ${
       uniqueAlerts.length
