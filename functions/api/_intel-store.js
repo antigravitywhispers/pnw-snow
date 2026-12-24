@@ -1,6 +1,8 @@
 // Shared KV contract, multi-model allowlist, per-model 24h caching, 2-hour per-model cooldown & daily cap for AI/Reddit Intel Briefing.
 
-export const COOLDOWN_MS = 2 * 60 * 60 * 1000; // 2 hours per model
+export const COOLDOWN_MS = 2 * 60 * 60 * 1000; // 2 hours per Workers AI model
+export const HELIUM_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour for on-demand Gemini Helium (XHigh)
+export const PENDING_TTL_MS = 12 * 60 * 1000; // auto-expire queued laptop runs after 12 min
 export const MODEL_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours per model cache
 export const MODEL_CACHE_TTL_SEC = 86400;
 export const DAILY_ON_DEMAND_CAP = 12; // allows comparing all models while well inside free daily Neurons
@@ -29,10 +31,11 @@ export const INTEL_MODELS = [
     shortLabel: 'Helium XHigh',
     provider: 'antigravity',
     cfModel: null,
-    canTrigger: false,
+    canTrigger: true,
     canSchedule: false,
+    cooldownMs: HELIUM_COOLDOWN_MS,
     isPriorityTier: true,
-    note: 'Antigravity reasoning · Fri–Mon auto-priority default when cached (<24h)',
+    note: 'Antigravity reasoning · On-demand button (1h limit, laptop runner) · auto-priority when <24h',
   },
   {
     key: 'gpt-oss-120b',
@@ -330,6 +333,13 @@ export async function readIntelState(env, nowMs = Date.now()) {
 
   const displayDefaultModel = resolveDisplayDefaultModel(briefingsByModel, cleanDefault);
 
+  const activePending =
+    pending &&
+    pending.requestedAtMs &&
+    nowMs - Number(pending.requestedAtMs) <= PENDING_TTL_MS
+      ? pending
+      : null;
+
   return {
     kvConfigured: true,
     triggerEnabled: env?.INTEL_TRIGGER_ENABLED !== 'false',
@@ -337,9 +347,13 @@ export async function readIntelState(env, nowMs = Date.now()) {
     displayDefaultModel,
     briefingsByModel,
     briefing: briefingsByModel[displayDefaultModel] || briefingsByModel[cleanDefault] || latest || null,
-    pending: pending || null,
+    pending: activePending,
     stats: normalizedStats,
   };
+}
+
+export function getModelCooldownMs(modelKey) {
+  return INTEL_MODEL_MAP[modelKey]?.cooldownMs || COOLDOWN_MS;
 }
 
 export function getModelCooldownRemainingSec(stats, modelKey, nowMs = Date.now()) {
@@ -348,7 +362,7 @@ export function getModelCooldownRemainingSec(stats, modelKey, nowMs = Date.now()
   const lastTrig = Number(s.lastTriggerByModel?.[modelKey]) || 0;
   const lastAct = Math.max(lastRun, lastTrig);
   if (!lastAct) return 0;
-  return Math.max(0, Math.ceil((lastAct + COOLDOWN_MS - nowMs) / 1000));
+  return Math.max(0, Math.ceil((lastAct + getModelCooldownMs(modelKey) - nowMs) / 1000));
 }
 
 export function summarizeStats(stats, pending, nowMs = Date.now(), defaultModel = DEFAULT_MODEL_KEY) {
@@ -402,6 +416,7 @@ export function buildModelsPayload(state, nowMs = Date.now()) {
   return INTEL_MODELS.map((m) => {
     const cached = state.briefingsByModel?.[m.key] || null;
     const cooldownSec = summary.cooldownByModel[m.key] || 0;
+    const isPending = state.pending?.modelKey === m.key;
     return {
       key: m.key,
       label: m.label,
@@ -414,13 +429,16 @@ export function buildModelsPayload(state, nowMs = Date.now()) {
       isDefault: m.key === state.defaultModel,
       isActiveDisplayDefault: m.key === (state.displayDefaultModel || state.defaultModel),
       hasCached: Boolean(cached),
+      isPending,
       generatedAt: cached?.generatedAt || null,
       cachedUntilIso: cached?.cachedUntilIso || (cached?.generatedAt ? new Date(Date.parse(cached.generatedAt) + MODEL_CACHE_TTL_MS).toISOString() : null),
+      cooldownSeconds: Math.round(getModelCooldownMs(m.key) / 1000),
       cooldownRemainingSec: cooldownSec,
       canTriggerNow:
         m.canTrigger &&
         state.triggerEnabled &&
         state.kvConfigured &&
+        !isPending &&
         cooldownSec === 0 &&
         !summary.dailyCapReached,
     };
@@ -500,17 +518,29 @@ export async function recordTriggerRequest(env, requestedModelKey = null, nowMs 
     };
   }
 
+  if (state.pending?.modelKey === targetKey) {
+    return {
+      ok: false,
+      status: 429,
+      code: 'already_pending',
+      modelKey: targetKey,
+      message: `${meta.label} is already queued and generating — check back in ~1–2 minutes.`,
+      summary: summarizeStats(state.stats, state.pending, nowMs, state.defaultModel),
+    };
+  }
+
   const modelCooldown = getModelCooldownRemainingSec(state.stats, targetKey, nowMs);
   if (modelCooldown > 0) {
     state.stats.rateLimitedCount = (state.stats.rateLimitedCount || 0) + 1;
     await env.INTEL_KV.put(KEY_STATS, JSON.stringify(state.stats));
     const mins = Math.ceil(modelCooldown / 60);
+    const hoursLabel = Math.round(getModelCooldownMs(targetKey) / 3600_000) === 1 ? '1-hour' : '2-hour';
     return {
       ok: false,
       status: 429,
       code: 'cooldown',
       modelKey: targetKey,
-      message: `${meta.label} 2-hour cooldown active — next run allowed in ~${mins}m (you can still run other models now).`,
+      message: `${meta.label} ${hoursLabel} cooldown active — next run allowed in ~${mins}m (you can still run other models now).`,
       summary: summarizeStats(state.stats, state.pending, nowMs, state.defaultModel),
     };
   }

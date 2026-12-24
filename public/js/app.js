@@ -80,6 +80,8 @@ const state = {
   defaultModelBusy: false,
   triggerBusy: false,
   triggerFeedback: null,
+  intelPollTimer: null,
+  intelPollAttempts: 0,
   nowMs: Date.now(),
   camCacheBust: Date.now(),
   cacheStatusText: null,
@@ -640,7 +642,7 @@ function renderNowTab() {
     ? intel.models
     : [
         { key: 'gemini-neon', label: 'Gemini Neon (XHigh)', shortLabel: 'Neon XHigh', provider: 'antigravity', canTrigger: false, canSchedule: false, isPriorityTier: true, isDefault: false, isActiveDisplayDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: false, note: 'Antigravity top-tier · Fri–Mon auto-priority default when cached (<24h)' },
-        { key: 'gemini-helium', label: 'Gemini Helium (XHigh)', shortLabel: 'Helium XHigh', provider: 'antigravity', canTrigger: false, canSchedule: false, isPriorityTier: true, isDefault: false, isActiveDisplayDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: false, note: 'Antigravity reasoning · Fri–Mon auto-priority default when cached (<24h)' },
+        { key: 'gemini-helium', label: 'Gemini Helium (XHigh)', shortLabel: 'Helium XHigh', provider: 'antigravity', canTrigger: true, canSchedule: false, isPriorityTier: true, isDefault: false, isActiveDisplayDefault: false, hasCached: false, isPending: false, cooldownSeconds: 3600, cooldownRemainingSec: 0, canTriggerNow: true, note: 'Antigravity reasoning · On-demand button (1h limit, laptop runner) · auto-priority when <24h' },
         { key: 'gpt-oss-120b', label: 'GPT-OSS 120B', shortLabel: 'GPT-OSS 120B', provider: 'workers_ai', canTrigger: true, canSchedule: true, isPriorityTier: false, isDefault: true, isActiveDisplayDefault: true, hasCached: Boolean(intel?.briefing), cooldownRemainingSec: stats?.cooldownRemainingSec || 0, canTriggerNow: Boolean(stats?.canTriggerNow), note: 'OpenAI 120B open reasoning · Recommended Free Serverless Default (Workers AI)' },
         { key: 'qwen3.8-27b', label: 'Qwen 3.8 27B', shortLabel: 'Qwen 3.8 27B', provider: 'workers_ai', canTrigger: true, canSchedule: true, isPriorityTier: false, isDefault: false, isActiveDisplayDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: Boolean(stats?.canTriggerNow), note: 'Alibaba 27B reasoning · Cloudflare Workers AI (Free)' },
         { key: 'gemma-4-26b', label: 'Gemma 4 26B', shortLabel: 'Gemma 4 26B', provider: 'workers_ai', canTrigger: true, canSchedule: true, isPriorityTier: false, isDefault: false, isActiveDisplayDefault: false, hasCached: false, cooldownRemainingSec: 0, canTriggerNow: Boolean(stats?.canTriggerNow), note: 'Google Gemini-derived open reasoning · Cloudflare Workers AI (Free)' },
@@ -1107,21 +1109,26 @@ function renderNowTab() {
                 }
                 ${
                   activeIntelModel.canTrigger
-                    ? `<button id="btn-trigger-intel" class="btn-primary" type="button" data-trigger-model="${esc(activeIntelModel.key)}" ${
-                        state.triggerBusy || !activeIntelModel.canTriggerNow ? 'disabled' : ''
-                      }>
-                        ${
-                          state.triggerBusy
-                            ? `Running ${esc(activeIntelModel.shortLabel)}…`
-                            : activeIntelModel.cooldownRemainingSec > 0
-                              ? `Cooldown (${Math.ceil(activeIntelModel.cooldownRemainingSec / 60)}m)`
-                              : stats?.dailyCapReached
-                                ? 'Daily Cap Reached'
-                                : briefing
-                                  ? `Refresh ${esc(activeIntelModel.shortLabel)}`
-                                  : `Run ${esc(activeIntelModel.shortLabel)}`
-                        }
-                      </button>`
+                    ? (() => {
+                        const isQueued = Boolean(activeIntelModel.isPending || stats?.pendingRequest?.modelKey === activeIntelModel.key);
+                        return `<button id="btn-trigger-intel" class="btn-primary" type="button" data-trigger-model="${esc(activeIntelModel.key)}" ${
+                          state.triggerBusy || isQueued || !activeIntelModel.canTriggerNow ? 'disabled' : ''
+                        }>
+                          ${
+                            state.triggerBusy
+                              ? `Queueing ${esc(activeIntelModel.shortLabel)}…`
+                              : isQueued
+                                ? `Generating ${esc(activeIntelModel.shortLabel)}…`
+                                : activeIntelModel.cooldownRemainingSec > 0
+                                  ? `Cooldown (${Math.ceil(activeIntelModel.cooldownRemainingSec / 60)}m)`
+                                  : stats?.dailyCapReached
+                                    ? 'Daily Cap Reached'
+                                    : briefing
+                                      ? `Refresh ${esc(activeIntelModel.shortLabel)}`
+                                      : `Run ${esc(activeIntelModel.shortLabel)}`
+                          }
+                        </button>`;
+                      })()
                     : ''
                 }
               </div>
@@ -2487,7 +2494,9 @@ async function loadAllData({ forceAlerts = false } = {}) {
         const payload = await fetchJsonSafe(url);
         state.data[key] = payload;
         if (key === 'alerts') saveAlertsCache(payload);
-        else if (key === 'resorts' && payload?.alerts && !state.data.alerts?.alerts) {
+        else if (key === 'intel' && payload?.stats?.pendingRequest?.modelKey) {
+          startPendingIntelPoll(payload.stats.pendingRequest.modelKey);
+        } else if (key === 'resorts' && payload?.alerts && !state.data.alerts?.alerts) {
           state.data.alerts = { fetchedAtIso: payload.fetchedAtIso, ttlSeconds: 14400, alerts: payload.alerts };
           saveAlertsCache(state.data.alerts);
         }
@@ -2517,9 +2526,9 @@ async function handleTriggerIntel(modelKey) {
   const targetKey = modelKey || state.selectedIntelModel || state.data.intel?.defaultModel || 'llama-3.3-70b';
   if (isDemo) {
     const intel = state.data.intel;
-    const meta = intel?.models?.find((m) => m.key === targetKey);
+      const meta = intel?.models?.find((m) => m.key === targetKey);
     if (meta && intel) {
-      meta.cooldownRemainingSec = 7200;
+      meta.cooldownRemainingSec = meta.cooldownSeconds || (targetKey === 'gemini-helium' ? 3600 : 7200);
       meta.canTriggerNow = false;
       meta.hasCached = true;
       if (!intel.briefingsByModel) intel.briefingsByModel = {};
@@ -2567,6 +2576,9 @@ async function handleTriggerIntel(modelKey) {
     if (body.summary) {
       state.data.intel.stats = body.summary;
     }
+    if (body.code === 'queued') {
+      startPendingIntelPoll(targetKey);
+    }
     saveClientCache();
   } catch {
     state.triggerFeedback = 'Network error contacting /api/intel/trigger.';
@@ -2574,6 +2586,41 @@ async function handleTriggerIntel(modelKey) {
     state.triggerBusy = false;
     renderNowTab();
   }
+}
+
+function stopPendingIntelPoll() {
+  if (state.intelPollTimer) {
+    clearInterval(state.intelPollTimer);
+    state.intelPollTimer = null;
+  }
+  state.intelPollAttempts = 0;
+}
+
+function startPendingIntelPoll(targetKey) {
+  if (isDemo || !targetKey) return;
+  stopPendingIntelPoll();
+  state.intelPollTimer = setInterval(async () => {
+    state.intelPollAttempts += 1;
+    if (state.intelPollAttempts > 24) {
+      stopPendingIntelPoll();
+      return;
+    }
+    try {
+      const payload = await fetchJsonSafe('/api/intel');
+      if (!payload) return;
+      const stillPending = payload.stats?.pendingRequest?.modelKey === targetKey;
+      state.data.intel = payload;
+      if (!stillPending) {
+        stopPendingIntelPoll();
+        const meta = (payload.models || []).find((m) => m.key === targetKey);
+        if (payload.briefingsByModel?.[targetKey]) {
+          state.triggerFeedback = `Fresh ${meta?.label || targetKey} briefing published and cached for 24h!`;
+        }
+      }
+      saveClientCache();
+      if (state.tab === 'now') renderNowTab();
+    } catch {}
+  }, 10_000);
 }
 
 async function handleSetDefaultModel(modelKey) {

@@ -58,6 +58,7 @@ import {
   setDefaultModel,
   readIntelState,
   COOLDOWN_MS,
+  HELIUM_COOLDOWN_MS,
   MODEL_CACHE_TTL_MS,
   DAILY_ON_DEMAND_CAP,
 } from '../functions/api/_intel-store.js';
@@ -642,6 +643,28 @@ export const TEST_CASES = [
       // 9) Kill switch blocks triggers immediately
       const paused = await recordTriggerRequest({ INTEL_KV: kv, INTEL_TRIGGER_ENABLED: 'false' }, 'llama-3.3-70b', now + 99999999);
       assertEqual(paused.code, 'disabled');
+
+      // 10) Gemini Helium (XHigh) on-demand button queues cleanly with a strict 1-hour rate limit (and rejects duplicate pending triggers)
+      const hKv = makeMockKv();
+      const hEnv = { INTEL_KV: hKv, INTEL_TRIGGER_ENABLED: 'true' };
+      const h1 = await recordTriggerRequest(hEnv, 'gemini-helium', t0);
+      assertEqual(h1.ok, true, 'first helium trigger queues cleanly');
+      assertEqual(h1.status, 202);
+      assertEqual(h1.code, 'queued');
+      // Duplicate click while still pending is rejected
+      const hDup = await recordTriggerRequest(hEnv, 'gemini-helium', t0 + 30_000);
+      assertEqual(hDup.ok, false);
+      assertEqual(hDup.code, 'already_pending');
+      // Complete the helium briefing upload (clears pending)
+      await saveUploadedBriefing(hEnv, { ...checkHelium.briefing, generatedAt: new Date(t0 + 45_000).toISOString() }, t0 + 45_000);
+      // 45 minutes later: still blocked by 1-hour cooldown
+      const hCool = await recordTriggerRequest(hEnv, 'gemini-helium', t0 + 45 * 60_000);
+      assertEqual(hCool.ok, false, 'within 1-hour cooldown helium must be rejected');
+      assertEqual(hCool.code, 'cooldown');
+      assert(hCool.message.includes('1-hour'), 'cooldown message states 1-hour limit');
+      // 62 minutes later (> 1 hour, < 2 hours): allowed!
+      const hOkAgain = await recordTriggerRequest(hEnv, 'gemini-helium', t0 + HELIUM_COOLDOWN_MS + 120_000);
+      assertEqual(hOkAgain.ok, true, 'after 1-hour cooldown helium trigger succeeds again');
     },
   },
   {

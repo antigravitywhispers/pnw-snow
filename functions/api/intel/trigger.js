@@ -26,6 +26,7 @@ export async function onRequestGet({ request, env }) {
       reason: state.pending ? 'on_demand' : staleDaily ? 'daily_due' : 'fresh',
       defaultModel: state.defaultModel,
       pending: state.pending,
+      pendingModelKey: state.pending?.modelKey || null,
       lastGeneratedAt: state.briefing?.generatedAt || null,
       runsToday: summary.runsToday,
       dailyTotalCap: summary.dailyTotalCap,
@@ -54,6 +55,26 @@ export async function onRequestPost({ request, env }) {
 
   const targetKey = result.modelKey;
   const meta = INTEL_MODEL_MAP[targetKey];
+
+  // Antigravity models (e.g. Gemini Helium XHigh) are executed asynchronously by the laptop runner polling GET /api/intel/trigger
+  if (meta?.provider === 'antigravity') {
+    const freshState = await readIntelState(env);
+    return jsonResponse(
+      {
+        ok: true,
+        status: 202,
+        code: 'queued',
+        modelKey: targetKey,
+        message: `Queued ${meta.label} (1h limit) — Antigravity laptop runner will pick this up within ~1 min and publish here automatically.`,
+        defaultModel: freshState.defaultModel,
+        displayDefaultModel: freshState.displayDefaultModel,
+        models: buildModelsPayload(freshState),
+        briefingsByModel: freshState.briefingsByModel,
+        summary: summarizeStats(freshState.stats, freshState.pending, Date.now(), freshState.defaultModel),
+      },
+      { status: 202, cacheSeconds: 0 }
+    );
+  }
 
   if (env?.INTEL_RUNNER && typeof env.INTEL_RUNNER.fetch === 'function') {
     try {
@@ -110,4 +131,22 @@ export async function onRequestPost({ request, env }) {
   }
 
   return jsonResponse(result, { status: result.status, cacheSeconds: 0 });
+}
+
+// DELETE /api/intel/trigger — authenticated pending-queue cleanup (for laptop runner error recovery).
+export async function onRequestDelete({ request, env }) {
+  const expectedToken = env?.INTEL_UPLOAD_TOKEN;
+  const auth = request.headers.get('authorization') || '';
+  if (!expectedToken || auth !== `Bearer ${expectedToken}`) {
+    return jsonResponse({ error: 'Unauthorized' }, { status: 401, cacheSeconds: 0 });
+  }
+  const url = new URL(request.url);
+  const modelKey = (url.searchParams.get('modelKey') || '').trim();
+  const rollback = url.searchParams.get('rollback') === '1';
+  if (rollback && modelKey) {
+    await rollbackTriggerRequest(env, modelKey, null);
+  } else if (env?.INTEL_KV) {
+    await env.INTEL_KV.put('intel:pending_trigger', JSON.stringify(null));
+  }
+  return jsonResponse({ ok: true, cleared: true }, { status: 200, cacheSeconds: 0 });
 }
