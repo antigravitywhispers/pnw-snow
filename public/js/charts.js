@@ -41,6 +41,44 @@ function fmtDayTick(iso) {
 }
 
 /**
+ * Crisp inline vector sky-condition icon (sunny / partly-cloudy / cloudy) that
+ * renders consistently across Daylight/Dusk themes and all mobile/desktop OSes.
+ */
+export function renderSkyIconSvg(skyState = 'partly-cloudy', size = 18) {
+  const s = Number(size) || 18;
+  if (skyState === 'sunny') {
+    return `<svg class="sky-ico sky-ico-sunny" width="${s}" height="${s}" viewBox="0 0 24 24" role="img" aria-label="Sunny" fill="none">
+      <circle cx="12" cy="12" r="4.6" fill="#f59e0b"/>
+      <g stroke="#f59e0b" stroke-width="2" stroke-linecap="round">
+        <line x1="12" y1="2.4" x2="12" y2="5.0"/>
+        <line x1="12" y1="19.0" x2="12" y2="21.6"/>
+        <line x1="2.4" y1="12" x2="5.0" y2="12"/>
+        <line x1="19.0" y1="12" x2="21.6" y2="12"/>
+        <line x1="5.2" y1="5.2" x2="7.0" y2="7.0"/>
+        <line x1="17.0" y1="17.0" x2="18.8" y2="18.8"/>
+        <line x1="18.8" y1="5.2" x2="17.0" y2="7.0"/>
+        <line x1="7.0" y1="17.0" x2="5.2" y2="18.8"/>
+      </g>
+    </svg>`;
+  }
+  if (skyState === 'cloudy') {
+    return `<svg class="sky-ico sky-ico-cloudy" width="${s}" height="${s}" viewBox="0 0 24 24" role="img" aria-label="Cloudy" fill="none">
+      <path d="M7.2 18.2h10.2a4.1 4.1 0 0 0 .5-8.16A5.6 5.6 0 0 0 7.1 8.5a4.5 4.5 0 0 0 .1 9.7Z" fill="var(--muted)" fill-opacity="0.28" stroke="var(--muted)" stroke-width="1.65" stroke-linejoin="round"/>
+    </svg>`;
+  }
+  return `<svg class="sky-ico sky-ico-partly" width="${s}" height="${s}" viewBox="0 0 24 24" role="img" aria-label="Partly Cloudy" fill="none">
+    <circle cx="9.2" cy="9.2" r="3.4" fill="#f59e0b"/>
+    <g stroke="#f59e0b" stroke-width="1.7" stroke-linecap="round">
+      <line x1="9.2" y1="2.8" x2="9.2" y2="4.4"/>
+      <line x1="2.8" y1="9.2" x2="4.4" y2="9.2"/>
+      <line x1="4.7" y1="4.7" x2="5.9" y2="5.9"/>
+      <line x1="13.7" y1="4.7" x2="12.5" y2="5.9"/>
+    </g>
+    <path d="M8.6 19h8.8a3.6 3.6 0 0 0 .4-7.16A4.9 4.9 0 0 0 8.5 10.5a3.9 3.9 0 0 0 .1 8.5Z" fill="var(--surface)" stroke="var(--muted)" stroke-width="1.65" stroke-linejoin="round"/>
+  </svg>`;
+}
+
+/**
  * Shared theme-aware Cascades topographic backdrop (Puget Sound, Lake Washington,
  * foothill/alpine/crest elevation bands, contours, river ribbons, and stylized peaks).
  */

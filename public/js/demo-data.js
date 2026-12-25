@@ -91,12 +91,14 @@ function buildForecastHours(baseDateIso, pattern) {
       freezingLevelFt: Math.round(cfg.freeze),
       windMph: Math.round(cfg.wind),
       windGustMph: Math.round(cfg.gust),
+      cloudCoverPct: cfg.cloud != null ? Math.round(cfg.cloud) : cfg.snow > 0 || cfg.rain > 0 ? 92 : 28,
+      weatherCode: cfg.rain >= 0.05 ? 63 : cfg.snow >= 0.1 ? 73 : (cfg.cloud ?? 28) < 30 ? 0 : (cfg.cloud ?? 28) <= 70 ? 2 : 3,
       models,
     };
     hours.push(row);
 
     if (!byDay.has(dateKey)) {
-      byDay.set(dateKey, { dateKey, snowIn: 0, rainIn: 0, temps: [], freezes: [], winds: [], maxWindGustMph: 0, sawRain: false, hadRainThenFreeze: false });
+      byDay.set(dateKey, { dateKey, snowIn: 0, rainIn: 0, temps: [], freezes: [], winds: [], clouds: [], maxWindGustMph: 0, sawRain: false, hadRainThenFreeze: false });
     }
     const d = byDay.get(dateKey);
     d.snowIn += row.snowfallIn;
@@ -104,6 +106,7 @@ function buildForecastHours(baseDateIso, pattern) {
     d.temps.push(row.tempF);
     d.freezes.push(row.freezingLevelFt);
     d.winds.push(row.windMph);
+    d.clouds.push(row.cloudCoverPct);
     d.maxWindGustMph = Math.max(d.maxWindGustMph, row.windGustMph);
     if (row.rainIn >= 0.08) d.sawRain = true;
     if (d.sawRain && row.tempF <= 30) d.hadRainThenFreeze = true;
@@ -119,6 +122,7 @@ function buildForecastHours(baseDateIso, pattern) {
     avgFreezingFt: Math.round(d.freezes.reduce((a, b) => a + b, 0) / d.freezes.length),
     avgWindMph: Math.round((d.winds.reduce((a, b) => a + b, 0) / d.winds.length) * 10) / 10,
     maxWindGustMph: d.maxWindGustMph,
+    avgCloudCoverPct: Math.round(d.clouds.reduce((a, b) => a + b, 0) / d.clouds.length),
     hadRainThenFreeze: d.hadRainThenFreeze,
   }));
 
@@ -534,13 +538,15 @@ export function getDemoBundle(scenario = 'powder_weekend') {
     buildForecastHours(nowIso, (dayIdx, hr) => {
       const stormDay = isStorm ? (dayIdx === 0 || dayIdx === 2 || dayIdx === 6) : isMon ? (dayIdx === 4) : (dayIdx === 3);
       const warmRain = isRain && dayIdx <= 1;
-      const snow = warmRain ? 0 : stormDay ? (hr >= 6 && hr <= 19 ? 0.55 * snowMult : 0.3 * snowMult) : dayIdx === 1 ? 0.08 * snowMult : 0;
-      const rain = warmRain ? 0.14 : 0;
+      const isMixHour = isRain && dayIdx === 1 && hr >= 18;
+      const snow = warmRain && !isMixHour ? 0 : isMixHour ? 0.25 * snowMult : stormDay ? (hr >= 6 && hr <= 19 ? 0.55 * snowMult : 0.3 * snowMult) : dayIdx === 1 ? 0.08 * snowMult : 0;
+      const rain = warmRain ? (hr >= 14 && hr <= 19 ? 0.22 : 0.12) : isStorm && spotId !== 'stevens' && dayIdx === 0 && hr === 15 ? 0.04 : 0;
       const temp = (warmRain ? 37 : stormDay ? 27 : 26) + tempOffset + (hr >= 12 && hr <= 16 ? 2 : -1.5);
       const freeze = (warmRain ? 5400 : stormDay ? 2700 : 2400) + freezeOffset;
       const wind = stormDay ? 18 : 9;
       const gust = stormDay ? 31 : 15;
-      return { snow, rain, temp, freeze, wind, gust };
+      const cloud = warmRain || stormDay ? 94 : dayIdx === 1 ? (hr >= 10 && hr <= 16 ? 48 : 65) : isMon && dayIdx <= 2 ? 15 : 42;
+      return { snow, rain, temp, freeze, wind, gust, cloud };
     });
 
   const forecastAll = {

@@ -781,7 +781,7 @@ export function recommendDiscipline(cond = {}, spotType = 'resort') {
   if (rainAtBase) {
     return {
       primary: 'Hold / Wait',
-      secondary: tempF >= 34 && rain24 < 0.3 ? 'Snowskate' : null,
+      secondary: tempF >= 34 && rain24 < 0.3 ? 'Snowskate / Alpine Ski' : null,
       verdict: 'Rain Line High',
       tier: 'avoid',
       score: 22,
@@ -812,24 +812,29 @@ export function recommendDiscipline(cond = {}, spotType = 'resort') {
   }
 
   if (snow24 >= 1.5 && snow24 < 5) {
+    const pairedBoardOrSki = snow24 >= 2.5 ? 'Snowboard' : 'Alpine Ski';
     return {
       primary: 'Snowskate',
-      secondary: 'Snowboard',
+      secondary: pairedBoardOrSki,
       verdict: 'Light Powder',
       tier: 'great',
       score: 84,
-      reason: `${snow24.toFixed(1)}" light powder — forgiving cushion for Snowskating or playful Boarding.`,
+      reason:
+        pairedBoardOrSki === 'Snowboard'
+          ? `${snow24.toFixed(1)}" light powder — forgiving cushion for Snowskate, or Snowboard for soft turns.`
+          : `${snow24.toFixed(1)}" light refresh over a firmer base — playful for Snowskate, or Alpine Ski for crisp carving.`,
     };
   }
 
   if (tempF >= 34 && rain24 < 0.1) {
+    const pairedBoardOrSki = snow24 >= 2 ? 'Snowboard' : 'Alpine Ski';
     return {
       primary: 'Snowskate',
-      secondary: 'Snowboard',
+      secondary: pairedBoardOrSki,
       verdict: 'Soft / Slush',
       tier: 'good',
       score: 76,
-      reason: `Soft ${Math.round(tempF)}°F spring slush — forgiving falls for Snowskating.`,
+      reason: `Soft ${Math.round(tempF)}°F spring slush — forgiving falls for Snowskate, or ${pairedBoardOrSki} for spring turns.`,
     };
   }
 
@@ -1083,7 +1088,7 @@ export function buildWeeklyPlan(dailyBySpot = {}, todayInput = new Date()) {
         slot,
         isWeekdayResort: spot.type === 'resort' && (isMon || isFri),
         isWeekendNightResort: spot.type === 'resort' && isWeekend,
-        discipline: pick.primary,
+        discipline: formatDisciplineLabel(pick),
         verdict: pick.verdict,
         tier: pick.tier,
         score: totalScore,
@@ -1947,4 +1952,238 @@ export function extractCriticalOpsAlerts({
   }
 
   return alerts.sort((a, b) => a.priority - b.priority).slice(0, 4);
+}
+
+/**
+ * Always surface the paired Ski vs Snowboard recommendation alongside Snowskate.
+ */
+export function formatDisciplineLabel(pick) {
+  if (!pick) return 'Hold / Wait';
+  if (/^Snowskate$/i.test(String(pick.primary || '').trim())) {
+    const pair = pick.secondary || 'Alpine Ski';
+    return `Snowskate / ${pair}`;
+  }
+  return pick.primary || 'Hold / Wait';
+}
+
+/**
+ * Classify sky cover into sunny / partly-cloudy / cloudy from Open-Meteo cloudCoverPct & weatherCode.
+ */
+export function classifySkyCondition({
+  cloudCoverPct = null,
+  weatherCode = null,
+  snowfallIn = 0,
+  rainIn = 0,
+} = {}) {
+  const snow = Number(snowfallIn) || 0;
+  const rain = Number(rainIn) || 0;
+  const cc = cloudCoverPct != null && Number.isFinite(Number(cloudCoverPct)) ? Number(cloudCoverPct) : null;
+  const wc = weatherCode != null && Number.isFinite(Number(weatherCode)) ? Number(weatherCode) : null;
+
+  if (snow >= 0.05 || rain >= 0.02 || (wc != null && wc >= 51)) {
+    if (cc != null && cc < 55) return { state: 'partly-cloudy', label: 'Partly Cloudy' };
+    return { state: 'cloudy', label: 'Cloudy' };
+  }
+  if (cc != null) {
+    if (cc < 30) return { state: 'sunny', label: 'Sunny' };
+    if (cc <= 70) return { state: 'partly-cloudy', label: 'Partly Cloudy' };
+    return { state: 'cloudy', label: 'Cloudy' };
+  }
+  if (wc != null) {
+    if (wc <= 1) return { state: 'sunny', label: 'Sunny' };
+    if (wc === 2) return { state: 'partly-cloudy', label: 'Partly Cloudy' };
+    return { state: 'cloudy', label: 'Cloudy' };
+  }
+  return { state: 'partly-cloudy', label: 'Partly Cloudy' };
+}
+
+function fmtShortPacificHour(iso) {
+  if (!iso) return '';
+  const p = getPacificParts(iso);
+  const h12 = p.hour % 12 === 0 ? 12 : p.hour % 12;
+  const ampm = p.hour < 12 ? 'AM' : 'PM';
+  return `${h12} ${ampm}`;
+}
+
+/**
+ * Summarize whether rain (and how heavy) is expected over the next 24h for Conditions At a Glance.
+ * Intensity follows NWS hourly rainfall tiers:
+ * - light:    peak < 0.10"/hr (total >= 0.02")
+ * - moderate: peak 0.10"-0.29"/hr or total >= 0.30"
+ * - heavy:    peak >= 0.30"/hr or total >= 0.75"
+ */
+export function summarizeUpcomingRain(hours = [], nowMs = Date.now(), windowHours = 24) {
+  const list = Array.isArray(hours) ? hours : [];
+  if (!list.length) {
+    return {
+      willRain: false,
+      intensity: 'none',
+      severity: 'ok',
+      label: 'No rain (24h)',
+      totalRainIn: 0,
+      peakRainInHr: 0,
+      rainHours: 0,
+      mixHours: 0,
+      rainingNow: false,
+      firstRainIso: null,
+      timingText: '',
+    };
+  }
+
+  let slice = list.filter((h) => {
+    const ts = Date.parse(h.timeIso || '');
+    return Number.isFinite(ts) && ts >= nowMs - 3600_000 && ts <= nowMs + windowHours * 3600_000;
+  });
+  if (!slice.length) slice = list.slice(0, windowHours);
+
+  let totalRainIn = 0;
+  let peakRainInHr = 0;
+  let rainHours = 0;
+  let mixHours = 0;
+  let firstRainIso = null;
+  let rainingNow = false;
+
+  slice.forEach((h, idx) => {
+    const r = Math.max(0, Number(h.rainIn) || 0);
+    const s = Math.max(0, Number(h.snowfallIn) || 0);
+    const kind = classifyPrecipHour({ snowfallIn: s, rainIn: r, tempF: h.tempF });
+    totalRainIn += r;
+    if (r > peakRainInHr) peakRainInHr = r;
+    const isWetRain = kind === 'rain' || r >= 0.02;
+    const isMix = kind === 'mix';
+    if (kind === 'rain' || (r >= 0.02 && !isMix)) rainHours++;
+    if (isMix) mixHours++;
+    if (isWetRain || isMix) {
+      if (!firstRainIso) firstRainIso = h.timeIso || null;
+      const ts = Date.parse(h.timeIso || '');
+      if (idx === 0 || (Number.isFinite(ts) && Math.abs(ts - nowMs) <= 4500_000)) {
+        rainingNow = true;
+      }
+    }
+  });
+
+  totalRainIn = Math.round(totalRainIn * 100) / 100;
+  peakRainInHr = Math.round(peakRainInHr * 100) / 100;
+
+  if (totalRainIn < 0.02 && rainHours === 0 && mixHours === 0) {
+    return {
+      willRain: false,
+      intensity: 'none',
+      severity: 'ok',
+      label: 'No rain (24h)',
+      totalRainIn: 0,
+      peakRainInHr: 0,
+      rainHours: 0,
+      mixHours: 0,
+      rainingNow: false,
+      firstRainIso: null,
+      timingText: '',
+    };
+  }
+
+  const mixOnly = mixHours > 0 && rainHours === 0;
+  let intensity = 'light';
+  let severity = 'yellow';
+  let label = mixOnly ? 'Light rain/snow mix' : 'Light rain';
+
+  if (peakRainInHr >= 0.3 || totalRainIn >= 0.75) {
+    intensity = 'heavy';
+    severity = 'red';
+    label = mixOnly ? 'Heavy rain/snow mix' : 'Heavy rain';
+  } else if (peakRainInHr >= 0.1 || totalRainIn >= 0.3) {
+    intensity = 'moderate';
+    severity = 'orange';
+    label = mixOnly ? 'Moderate rain/snow mix' : 'Moderate rain';
+  }
+
+  const timingText = rainingNow ? 'now' : firstRainIso ? `starts ${fmtShortPacificHour(firstRainIso)}` : 'next 24h';
+
+  return {
+    willRain: true,
+    intensity,
+    severity,
+    label,
+    totalRainIn,
+    peakRainInHr,
+    rainHours,
+    mixHours,
+    rainingNow,
+    firstRainIso,
+    timingText,
+  };
+}
+
+/**
+ * Build the next-24h hourly snow / rain / mix + sky-condition breakdown for the top of the Forecast tab.
+ */
+export function buildNext24hBreakdown(hours = [], nowMs = Date.now()) {
+  const list = Array.isArray(hours) ? hours : [];
+  let slice = list.filter((h) => {
+    const ts = Date.parse(h.timeIso || '');
+    return Number.isFinite(ts) && ts >= nowMs - 3600_000;
+  }).slice(0, 24);
+  if (!slice.length) slice = list.slice(0, 24);
+
+  let totalSnowIn = 0;
+  let totalRainIn = 0;
+  let snowHours = 0;
+  let mixHours = 0;
+  let rainHours = 0;
+  let maxSnowHr = 0;
+  let maxRainHr = 0;
+
+  const items = slice.map((h) => {
+    const snow = Math.max(0, Number(h.snowfallIn) || 0);
+    const rain = Math.max(0, Number(h.rainIn) || 0);
+    const precipType = classifyPrecipHour({ snowfallIn: snow, rainIn: rain, tempF: h.tempF });
+    const sky = classifySkyCondition({
+      cloudCoverPct: h.cloudCoverPct,
+      weatherCode: h.weatherCode,
+      snowfallIn: snow,
+      rainIn: rain,
+    });
+    totalSnowIn += snow;
+    totalRainIn += rain;
+    if (snow > maxSnowHr) maxSnowHr = snow;
+    if (rain > maxRainHr) maxRainHr = rain;
+    if (precipType === 'snow') snowHours++;
+    else if (precipType === 'mix') mixHours++;
+    else if (precipType === 'rain') rainHours++;
+
+    return {
+      timeIso: h.timeIso,
+      dateKey: h.dateKey,
+      snowfallIn: Math.round(snow * 10) / 10,
+      rainIn: Math.round(rain * 100) / 100,
+      tempF: h.tempF != null ? Number(h.tempF) : null,
+      freezingLevelFt: h.freezingLevelFt != null ? Number(h.freezingLevelFt) : null,
+      cloudCoverPct: h.cloudCoverPct != null ? Number(h.cloudCoverPct) : null,
+      precipType,
+      sky,
+    };
+  });
+
+  totalSnowIn = Math.round(totalSnowIn * 10) / 10;
+  totalRainIn = Math.round(totalRainIn * 100) / 100;
+
+  let mixSummary = 'Dry';
+  if (rainHours > 0 && snowHours > 0) mixSummary = 'Snow & Rain Mix';
+  else if (mixHours > 0 && snowHours > 0) mixSummary = 'Snow + Mix';
+  else if (mixHours > 0 && rainHours > 0) mixSummary = 'Rain + Mix';
+  else if (rainHours > 0) mixSummary = 'Rain';
+  else if (mixHours > 0) mixSummary = 'Wintry Mix';
+  else if (snowHours > 0) mixSummary = 'All Snow';
+
+  return {
+    items,
+    totalSnowIn,
+    totalRainIn,
+    snowHours,
+    mixHours,
+    rainHours,
+    maxSnowHr,
+    maxRainHr,
+    mixSummary,
+    rainSummary: summarizeUpcomingRain(slice, nowMs, 24),
+  };
 }

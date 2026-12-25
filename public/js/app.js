@@ -8,6 +8,10 @@ import {
   evaluateClosureAlert,
   evaluateXcGrooming,
   recommendDiscipline,
+  formatDisciplineLabel,
+  classifySkyCondition,
+  summarizeUpcomingRain,
+  buildNext24hBreakdown,
   evaluateDriveStatus,
   classifyDriveEta,
   extractCriticalOpsAlerts,
@@ -34,6 +38,7 @@ import {
 import {
   renderCascadesMap,
   renderSnowStakeGaugeSvg,
+  renderSkyIconSvg,
   renderForecastChart,
   renderHistoryCharts,
   renderDriveRouteMap,
@@ -470,6 +475,7 @@ function buildSpotSnapshot(spot) {
   const next12hSnow = (futureHours.length ? futureHours : fc?.hours || [])
     .slice(0, 12)
     .reduce((acc, h) => acc + (Number(h.snowfallIn) || 0), 0);
+  const rain24Forecast = summarizeUpcomingRain(fc?.hours || [], state.nowMs, 24);
 
   return {
     ...spot,
@@ -481,6 +487,7 @@ function buildSpotSnapshot(spot) {
     snow24In,
     snow48In,
     rain24In,
+    rain24Forecast,
     baseDepthIn,
     tempF,
     windGustMph,
@@ -1089,6 +1096,21 @@ function renderNowTab() {
                 <div class="num-cell num-cell-24 ${s24 >= 6 ? 'hi' : ''}"><div class="k">24h</div><div class="v">${esc(fmtSnow(s24, state.unitSystem))}</div></div>
                 <div class="num-cell num-cell-12 ${s12 >= 3 ? 'hi' : ''}"><div class="k">12h</div><div class="v">${esc(fmtSnow(s12, state.unitSystem))}</div></div>
               </div>
+              ${(() => {
+                const rf = g.snap.rain24Forecast;
+                const fmtRain = (val) =>
+                  state.unitSystem === 'metric'
+                    ? `${Math.round((Number(val) || 0) * 25.4 * 10) / 10} mm`
+                    : `${Number(val || 0).toFixed(2)}"`;
+                if (!rf || !rf.willRain) {
+                  return `<div class="glance-rain-strip rain-none" data-glance-rain="${esc(g.key)}"><span>No rain expected (24h)</span></div>`;
+                }
+                const rateBit = rf.peakRainInHr >= 0.02 ? ` · up to ${fmtRain(rf.peakRainInHr)}/hr` : '';
+                return `<div class="glance-rain-strip rain-${esc(rf.intensity)}" data-glance-rain="${esc(g.key)}">
+                  <span><strong>${esc(rf.label)}</strong> (${esc(rf.timingText)})</span>
+                  <span>${esc(fmtRain(rf.totalRainIn))} / 24h${esc(rateBit)}</span>
+                </div>`;
+              })()}
             </article>`;
           })
           .join('')}
@@ -1286,11 +1308,11 @@ function renderNowTab() {
     <div class="now-subtabs" role="tablist" aria-label="Location details">
       <button type="button" class="now-subtab-btn ${subTab === 'snoqualmie' ? 'active' : ''}" role="tab" aria-selected="${subTab === 'snoqualmie'}" data-now-subtab="snoqualmie">
         <span>Snoqualmie</span>
-        <span class="now-subtab-sub">${esc(fmtSnow(snoqSnap.snow24In, state.unitSystem))} · ${esc(snoqSnap.pick.primary)}</span>
+        <span class="now-subtab-sub">${esc(fmtSnow(snoqSnap.snow24In, state.unitSystem))} · ${esc(formatDisciplineLabel(snoqSnap.pick))}</span>
       </button>
       <button type="button" class="now-subtab-btn ${subTab === 'stevens' ? 'active' : ''}" role="tab" aria-selected="${subTab === 'stevens'}" data-now-subtab="stevens">
         <span>Stevens Pass</span>
-        <span class="now-subtab-sub">${esc(fmtSnow(stevensSnap.snow24In, state.unitSystem))} · ${esc(stevensSnap.pick.primary)}</span>
+        <span class="now-subtab-sub">${esc(fmtSnow(stevensSnap.snow24In, state.unitSystem))} · ${esc(formatDisciplineLabel(stevensSnap.pick))}</span>
       </button>
       <button type="button" class="now-subtab-btn ${subTab === 'xc' ? 'active' : ''}" role="tab" aria-selected="${subTab === 'xc'}" data-now-subtab="xc">
         <span>Cross Country</span>
@@ -1633,10 +1655,14 @@ function renderPlanTab() {
   const dailySpread = computeDailyModelSpread(hours, state.visibleModels);
 
   // Build OpenSnow-style 7-Day Decision Strip metadata
-  const shortDisc = (primary) => {
+  const shortDisc = (pick) => {
+    const primary = typeof pick === 'string' ? pick : pick?.primary || '';
+    const secondary = typeof pick === 'object' ? pick?.secondary || '' : '';
     if (/Snowboard/i.test(primary)) return 'Board';
     if (/Alpine/i.test(primary)) return 'Ski';
-    if (/Snowskate/i.test(primary)) return 'Skate';
+    if (/Snowskate/i.test(primary)) {
+      return /Snowboard/i.test(secondary) ? 'Skate / Board' : 'Skate / Ski';
+    }
     if (/Classic/i.test(primary)) return 'Classic';
     if (/Skate XC/i.test(primary)) return 'Skate XC';
     return 'Hold';
@@ -1703,6 +1729,12 @@ function renderPlanTab() {
       bestDayIdx = idx;
     }
 
+    const daySky = classifySkyCondition({
+      cloudCoverPct: d.avgCloudCoverPct,
+      snowfallIn: d.snowIn >= 1 ? 0.2 : 0,
+      rainIn: d.rainIn >= 0.1 ? 0.05 : 0,
+    });
+
     return {
       idx,
       d,
@@ -1714,7 +1746,8 @@ function renderPlanTab() {
       isRainDay,
       slot,
       slotCls,
-      shortDisc: shortDisc(pick.primary),
+      daySky,
+      shortDisc: shortDisc(pick),
     };
   });
 
@@ -1779,6 +1812,22 @@ function renderPlanTab() {
   }
 
   const maxDailySnow = Math.max(8, ...dayCards.map((c) => Math.max(c.d.snowIn || 0, c.spread.maxSnowIn || 0)));
+  const next24h = buildNext24hBreakdown(hours, state.nowMs);
+  const fmtRainVal = (val) =>
+    state.unitSystem === 'metric'
+      ? `${Math.round((Number(val) || 0) * 25.4 * 10) / 10}mm`
+      : `${Number(val || 0).toFixed(2)}"`;
+  const fmtHrClock = (iso, idx) => {
+    const p = getPacificParts(iso);
+    const h12 = p.hour % 12 === 0 ? 12 : p.hour % 12;
+    const ampm = p.hour < 12 ? 'a' : 'p';
+    if (idx === 0) return 'Now';
+    if (p.hour === 0) return `${p.weekday} 12a`;
+    return `${h12}${ampm}`;
+  };
+  const hr24ScaleSnow = Math.max(0.8, next24h.maxSnowHr || 0);
+  const hr24ScaleRain = Math.max(0.2, next24h.maxRainHr || 0);
+
   const matrixCols = hours.filter((_, i) => i % 6 === 0).slice(0, 16);
   const altRecs = (plan.ranked || [])
     .slice(1, 3)
@@ -1786,17 +1835,83 @@ function renderPlanTab() {
     .join(' · ');
 
   root.innerHTML = `
+    <!-- Next 24h Hourly Snow, Rain, Mix & Sky Breakdown (Top of Forecast Tab) -->
+    <div class="card" id="forecast-hourly-24h-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Next 24h Hourly Breakdown — ${esc(spot.shortName)}</h2>
+          <p class="card-sub">Hour-by-hour snow, rain, wintry mix &amp; sky cover (${esc(fmtElev(spot.baseElevFt, state.unitSystem))}–${esc(fmtElev(spot.summitElevFt, state.unitSystem))})</p>
+        </div>
+        <div class="chip-row">
+          ${SPOTS.map(
+            (s) => `<button class="chip-btn ${s.id === spot.id ? 'active' : ''}" data-fc-spot="${esc(s.id)}" type="button">${esc(s.shortName)}</button>`
+          ).join('')}
+        </div>
+      </div>
+
+      <div class="hr24-summary">
+        <div class="chip-row">
+          <span class="badge badge-${next24h.totalSnowIn >= 3 ? 'epic' : next24h.totalSnowIn > 0 ? 'info' : 'neutral'}">24h Snow: ${esc(fmtSnow(next24h.totalSnowIn, state.unitSystem))}</span>
+          <span class="badge badge-${next24h.rainSummary.willRain ? next24h.rainSummary.severity : 'green'}">${next24h.rainSummary.willRain ? `${esc(next24h.rainSummary.label)}: ${esc(fmtRainVal(next24h.totalRainIn))}` : '24h Rain: None'}</span>
+          <span class="badge badge-${next24h.mixHours > 0 || (next24h.rainHours > 0 && next24h.snowHours > 0) ? 'yellow' : next24h.rainHours > 0 ? 'orange' : 'info'}">Mix: ${esc(next24h.mixSummary)}</span>
+        </div>
+        <div class="hr24-sky-legend" aria-label="Sky cover legend">
+          <span>${renderSkyIconSvg('sunny', 14)} Sunny</span>
+          <span>${renderSkyIconSvg('partly-cloudy', 14)} Partly Cloudy</span>
+          <span>${renderSkyIconSvg('cloudy', 14)} Cloudy</span>
+        </div>
+      </div>
+
+      <div class="hourly-24-strip" role="list" aria-label="Next 24 hours snow and rain breakdown">
+        ${next24h.items
+          .map((h, idx) => {
+            const pType = h.precipType;
+            const barPct =
+              pType === 'snow'
+                ? Math.min(100, Math.max(12, Math.round((h.snowfallIn / hr24ScaleSnow) * 100)))
+                : pType === 'rain'
+                  ? Math.min(100, Math.max(14, Math.round((h.rainIn / hr24ScaleRain) * 100)))
+                  : pType === 'mix'
+                    ? Math.min(100, Math.max(22, Math.round(Math.max(h.snowfallIn / hr24ScaleSnow, h.rainIn / hr24ScaleRain) * 100)))
+                    : 0;
+            let amtHtml = '<span class="hr24-amt muted">—</span>';
+            let typeLbl = 'Dry';
+            if (pType === 'snow') {
+              amtHtml = `<span class="hr24-amt amt-snow">${esc(fmtSnow(h.snowfallIn, state.unitSystem))}</span>`;
+              typeLbl = 'Snow';
+            } else if (pType === 'rain') {
+              amtHtml = `<span class="hr24-amt amt-rain">${esc(fmtRainVal(h.rainIn))}</span>`;
+              typeLbl = 'Rain';
+            } else if (pType === 'mix') {
+              const sBit = h.snowfallIn > 0 ? fmtSnow(h.snowfallIn, state.unitSystem) : '';
+              const rBit = h.rainIn > 0 ? fmtRainVal(h.rainIn) : '';
+              const mixVal = [sBit, rBit].filter(Boolean).join('/');
+              amtHtml = `<span class="hr24-amt amt-mix">${esc(mixVal || 'Mix')}</span>`;
+              typeLbl = 'Mix';
+            }
+            const cloudTitle = `${h.sky.label}${h.cloudCoverPct != null ? ` (${h.cloudCoverPct}% clouds)` : ''}`;
+            const tempCls = h.tempF != null && h.tempF > 32 ? 'warm' : 'cold';
+            return `<div class="hr24-col hr24-${esc(pType)}" role="listitem" title="${esc(`${fmtHrClock(h.timeIso, idx)} · ${cloudTitle} · ${typeLbl} · ${fmtTemp(h.tempF, state.unitSystem)}`)}">
+              <div class="hr24-time">${esc(fmtHrClock(h.timeIso, idx))}</div>
+              <div class="hr24-sky" title="${esc(cloudTitle)}">${renderSkyIconSvg(h.sky.state, 19)}</div>
+              <div class="hr24-bar-track">
+                ${barPct > 0 ? `<div class="hr24-bar-fill fill-${esc(pType)}" style="height:${barPct}%"></div>` : ''}
+              </div>
+              ${amtHtml}
+              <div class="hr24-type type-${esc(pType)}">${esc(typeLbl)}</div>
+              <div class="hr24-temp ${tempCls}">${esc(fmtTemp(h.tempF, state.unitSystem))}</div>
+            </div>`;
+          })
+          .join('')}
+      </div>
+    </div>
+
     <!-- 7-Day Best-Window Decision Strip -->
     <div class="card" id="forecast-strip-card">
       <div class="card-header">
         <div>
           <h2 class="card-title">7-Day Best-Window Strip — ${esc(spot.name)} (${esc(fmtElev(spot.baseElevFt, state.unitSystem))}–${esc(fmtElev(spot.summitElevFt, state.unitSystem))})</h2>
           <p class="card-sub">Daily snow bars + multi-model spread whiskers + ${state.unitSystem === 'metric' ? '0°C' : '32°F'} snow-level vs base check · tailored to Mon/Fri off days &amp; Weekend 3 PM+ nights</p>
-        </div>
-        <div class="chip-row">
-          ${SPOTS.map(
-            (s) => `<button class="chip-btn ${s.id === spot.id ? 'active' : ''}" data-fc-spot="${esc(s.id)}" type="button">${esc(s.shortName)}</button>`
-          ).join('')}
         </div>
       </div>
 
@@ -1853,6 +1968,7 @@ function renderPlanTab() {
                 <div class="day-dow">${esc(c.p.weekday)}</div>
                 <div class="day-date">${c.p.month}/${c.p.day}</div>
               </div>
+              <div class="day-sky" title="${esc(c.daySky.label)}">${renderSkyIconSvg(c.daySky.state, 16)}</div>
               <span class="day-slot ${c.slotCls}">${esc(c.slot)}</span>
               <div class="day-bar-wrap">
                 <div class="day-amt" style="color:${c.isRainDay ? 'var(--orange)' : 'var(--text)'}">${esc(amtLbl)}</div>
@@ -1873,7 +1989,7 @@ function renderPlanTab() {
         selDay
           ? `<div class="day-detail">
               <div>
-                <strong>${esc(selDay.p.weekday)} ${selDay.p.month}/${selDay.p.day} · ${esc(selDay.pick.primary)} · ${esc(selDay.pick.verdict)}</strong> — ${esc(selDay.pick.reason)}
+                <strong>${esc(selDay.p.weekday)} ${selDay.p.month}/${selDay.p.day} · ${esc(formatDisciplineLabel(selDay.pick))} · ${esc(selDay.pick.verdict)}</strong> — ${esc(selDay.pick.reason)}
               </div>
               <div class="chip-row">
                 <span class="badge badge-epic">${selDay.isRainDay ? `${Number(selDay.d.rainIn || 0).toFixed(2)}" rain` : `${esc(fmtSnow(selDay.d.snowIn, state.unitSystem))}${selDay.spread.modelCount >= 2 && selDay.spread.maxSnowIn > selDay.spread.minSnowIn ? ` (${selDay.spread.minSnowIn}–${fmtSnow(selDay.spread.maxSnowIn, state.unitSystem)})` : ''}`}</span>
@@ -1998,7 +2114,7 @@ function renderPlanTab() {
                   <td>${esc(fmtElev(d.avgFreezingFt, state.unitSystem))}</td>
                   <td>${esc(fmtWind(dAvgWind, state.unitSystem))} / ${esc(fmtWind(d.maxWindGustMph, state.unitSystem))}</td>
                   ${spot.type !== 'xc' ? `<td><span class="badge badge-${esc(pass.severity)}">${esc(pass.badge)}</span></td>` : ''}
-                  <td><span class="badge badge-${esc(pick.tier)}">${esc(pick.primary)}</span></td>
+                  <td><span class="badge badge-${esc(pick.tier)}">${esc(formatDisciplineLabel(pick))}</span></td>
                 </tr>`;
               })
               .join('')}

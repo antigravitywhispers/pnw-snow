@@ -1509,6 +1509,190 @@ a:hover {
   box-shadow: 0 1px 5px rgba(34, 211, 238, 0.22);
 }
 
+/* Rain outlook strip inside Conditions At a Glance cards */
+.glance-rain-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+  padding: 5px 9px;
+  border-radius: 8px;
+  font-size: 0.72rem;
+  line-height: 1.3;
+  border: 1px solid var(--border);
+}
+
+.glance-rain-strip.rain-none {
+  justify-content: center;
+  background: transparent;
+  border-style: dashed;
+  color: var(--muted);
+  padding: 3px 8px;
+  font-size: 0.69rem;
+}
+
+.glance-rain-strip.rain-light {
+  background: var(--yellow-bg);
+  border-color: var(--yellow);
+  color: var(--yellow);
+}
+
+.glance-rain-strip.rain-moderate {
+  background: var(--orange-bg);
+  border-color: var(--orange);
+  color: var(--orange);
+}
+
+.glance-rain-strip.rain-heavy {
+  background: var(--red-bg);
+  border-color: var(--red);
+  color: var(--red);
+}
+
+/* Next-24h Hourly Snow / Rain / Mix & Sky Breakdown (top of Forecast tab) */
+.hr24-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.hr24-sky-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.72rem;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+
+.hr24-sky-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sky-ico {
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+.hourly-24-strip {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  -webkit-overflow-scrolling: touch;
+  scroll-snap-type: x proximity;
+}
+
+.hr24-col {
+  flex: 0 0 58px;
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 7px 4px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  text-align: center;
+}
+
+.hr24-col.hr24-snow {
+  border-color: rgba(2, 132, 199, 0.45);
+  background: rgba(2, 132, 199, 0.08);
+}
+
+.hr24-col.hr24-mix {
+  border-color: rgba(168, 85, 247, 0.5);
+  background: rgba(168, 85, 247, 0.1);
+}
+
+.hr24-col.hr24-rain {
+  border-color: rgba(249, 115, 22, 0.55);
+  background: rgba(249, 115, 22, 0.12);
+}
+
+.hr24-time {
+  font-size: 0.67rem;
+  font-weight: 800;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.hr24-sky {
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hr24-bar-track {
+  width: 16px;
+  height: 30px;
+  border-radius: 4px;
+  background: var(--base-track);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+
+.hr24-bar-fill {
+  width: 100%;
+  border-radius: 3px 3px 0 0;
+}
+
+.hr24-bar-fill.fill-snow { background: var(--snow-24); }
+.hr24-bar-fill.fill-rain { background: var(--rain); }
+.hr24-bar-fill.fill-mix { background: linear-gradient(180deg, var(--snow-24) 0%, #a855f7 55%, var(--rain) 100%); }
+
+.hr24-amt {
+  font-size: 0.68rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.hr24-amt.amt-snow { color: var(--accent); }
+.hr24-amt.amt-rain { color: var(--orange); }
+.hr24-amt.amt-mix { color: var(--purple); font-size: 0.61rem; }
+
+.hr24-type {
+  font-size: 0.6rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+
+.hr24-type.type-snow { color: var(--accent); }
+.hr24-type.type-rain { color: var(--orange); }
+.hr24-type.type-mix { color: var(--purple); }
+
+.hr24-temp {
+  font-size: 0.69rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.hr24-temp.cold { color: var(--text); }
+.hr24-temp.warm { color: var(--orange); }
+
+.day-sky {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+}
+
 /* =========================================================================
    UPGRADED FORECAST: 7-DAY BEST-WINDOW STRIP & 3-PANEL METEOGRAM
    ========================================================================= */

@@ -36,6 +36,8 @@ export function parseOpenMeteoForecast(raw, spotId) {
     const freezeVals = [];
     const windVals = [];
     const gustVals = [];
+    const cloudVals = [];
+    const codeVals = [];
 
     for (const model of MODELS) {
       const snow = hourly[`snowfall_${model}`]?.[i] ?? null;
@@ -47,6 +49,8 @@ export function parseOpenMeteoForecast(raw, spotId) {
       const freezeFt = toFreezeFt(freezeRaw, freezeUnit);
       const wind = hourly[`wind_speed_10m_${model}`]?.[i] ?? null;
       const gust = hourly[`wind_gusts_10m_${model}`]?.[i] ?? null;
+      const cloud = hourly[`cloud_cover_${model}`]?.[i] ?? null;
+      const code = hourly[`weather_code_${model}`]?.[i] ?? null;
 
       if (snow != null || temp != null || wind != null) {
         models[model] = {
@@ -57,6 +61,8 @@ export function parseOpenMeteoForecast(raw, spotId) {
           freezingLevelFt: freezeFt,
           windMph: round1(wind),
           windGustMph: round1(gust),
+          cloudCoverPct: cloud != null ? Math.round(Number(cloud)) : null,
+          weatherCode: code != null ? Number(code) : null,
         };
       }
       if (snow != null) snowVals.push(Number(snow));
@@ -65,9 +71,14 @@ export function parseOpenMeteoForecast(raw, spotId) {
       if (freezeFt != null) freezeVals.push(Number(freezeFt));
       if (wind != null) windVals.push(Number(wind));
       if (gust != null) gustVals.push(Number(gust));
+      if (cloud != null) cloudVals.push(Number(cloud));
+      if (code != null) codeVals.push(Number(code));
     }
 
     const avg = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
+    const sortedCodes = [...codeVals].sort((a, b) => a - b);
+    const medianCode = sortedCodes.length ? sortedCodes[Math.floor(sortedCodes.length / 2)] : null;
+    const hourNum = Number(String(times[i]).slice(11, 13));
     const row = {
       timeIso,
       dateKey,
@@ -77,6 +88,8 @@ export function parseOpenMeteoForecast(raw, spotId) {
       freezingLevelFt: freezeVals.length ? Math.round(avg(freezeVals)) : null,
       windMph: round1(avg(windVals)),
       windGustMph: round1(avg(gustVals)),
+      cloudCoverPct: cloudVals.length ? Math.round(avg(cloudVals)) : null,
+      weatherCode: medianCode,
       models,
     };
     hours.push(row);
@@ -89,6 +102,8 @@ export function parseOpenMeteoForecast(raw, spotId) {
         temps: [],
         freezes: [],
         winds: [],
+        clouds: [],
+        dayClouds: [],
         maxWindGustMph: 0,
         sawRain: false,
         sawPostRainFreeze: false,
@@ -100,23 +115,31 @@ export function parseOpenMeteoForecast(raw, spotId) {
     if (row.tempF != null) day.temps.push(row.tempF);
     if (row.freezingLevelFt != null) day.freezes.push(row.freezingLevelFt);
     if (row.windMph != null) day.winds.push(row.windMph);
+    if (row.cloudCoverPct != null) {
+      day.clouds.push(row.cloudCoverPct);
+      if (hourNum >= 8 && hourNum <= 17) day.dayClouds.push(row.cloudCoverPct);
+    }
     if ((row.windGustMph || 0) > day.maxWindGustMph) day.maxWindGustMph = row.windGustMph;
     if ((row.rainIn || 0) >= 0.08) day.sawRain = true;
     if (day.sawRain && row.tempF != null && row.tempF <= 30) day.sawPostRainFreeze = true;
   }
 
-  const daily = [...byDay.values()].map((d) => ({
-    dateKey: d.dateKey,
-    snowIn: round1(d.snowIn) ?? 0,
-    rainIn: round1(d.rainIn) ?? 0,
-    tempAvgF: d.temps.length ? round1(d.temps.reduce((a, b) => a + b, 0) / d.temps.length) : null,
-    tempMinF: d.temps.length ? round1(Math.min(...d.temps)) : null,
-    tempMaxF: d.temps.length ? round1(Math.max(...d.temps)) : null,
-    avgFreezingFt: d.freezes.length ? Math.round(d.freezes.reduce((a, b) => a + b, 0) / d.freezes.length) : null,
-    avgWindMph: d.winds.length ? round1(d.winds.reduce((a, b) => a + b, 0) / d.winds.length) : 0,
-    maxWindGustMph: round1(d.maxWindGustMph) ?? 0,
-    hadRainThenFreeze: d.sawPostRainFreeze,
-  }));
+  const daily = [...byDay.values()].map((d) => {
+    const cloudPool = d.dayClouds.length ? d.dayClouds : d.clouds;
+    return {
+      dateKey: d.dateKey,
+      snowIn: round1(d.snowIn) ?? 0,
+      rainIn: round1(d.rainIn) ?? 0,
+      tempAvgF: d.temps.length ? round1(d.temps.reduce((a, b) => a + b, 0) / d.temps.length) : null,
+      tempMinF: d.temps.length ? round1(Math.min(...d.temps)) : null,
+      tempMaxF: d.temps.length ? round1(Math.max(...d.temps)) : null,
+      avgFreezingFt: d.freezes.length ? Math.round(d.freezes.reduce((a, b) => a + b, 0) / d.freezes.length) : null,
+      avgWindMph: d.winds.length ? round1(d.winds.reduce((a, b) => a + b, 0) / d.winds.length) : 0,
+      maxWindGustMph: round1(d.maxWindGustMph) ?? 0,
+      avgCloudCoverPct: cloudPool.length ? Math.round(cloudPool.reduce((a, b) => a + b, 0) / cloudPool.length) : null,
+      hadRainThenFreeze: d.sawPostRainFreeze,
+    };
+  });
 
   return {
     spotId,
@@ -132,7 +155,7 @@ async function fetchSpotForecast(spotId, modelsList = MODELS) {
   const url =
     `https://api.open-meteo.com/v1/forecast?latitude=${meta.lat}&longitude=${meta.lon}` +
     `&elevation=${meta.elevM}` +
-    `&hourly=snowfall,rain,precipitation,temperature_2m,freezing_level_height,wind_speed_10m,wind_gusts_10m` +
+    `&hourly=snowfall,rain,precipitation,temperature_2m,freezing_level_height,wind_speed_10m,wind_gusts_10m,cloud_cover,weather_code` +
     `&models=${modelsList.join(',')}` +
     `&precipitation_unit=inch&temperature_unit=fahrenheit&wind_speed_unit=mph` +
     `&timezone=America/Los_Angeles&forecast_days=7`;
@@ -146,7 +169,7 @@ export async function onRequestGet({ request, waitUntil }) {
   const url = new URL(request.url);
   const mode = url.searchParams.get('mode') || 'spot';
   const spotId = url.searchParams.get('spot') || 'snoqualmie';
-  const cacheUrl = `https://cache.pnw-snow.internal/api/forecast/v3?mode=${encodeURIComponent(mode)}&spot=${encodeURIComponent(spotId)}`;
+  const cacheUrl = `https://cache.pnw-snow.internal/api/forecast/v4?mode=${encodeURIComponent(mode)}&spot=${encodeURIComponent(spotId)}`;
 
   return withEdgeCache(request, waitUntil, cacheUrl, 600, async () => {
     try {

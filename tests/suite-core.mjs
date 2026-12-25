@@ -5,6 +5,10 @@ import {
   evaluateClosureAlert,
   evaluateXcGrooming,
   recommendDiscipline,
+  formatDisciplineLabel,
+  classifySkyCondition,
+  summarizeUpcomingRain,
+  buildNext24hBreakdown,
   evaluateDriveStatus,
   classifyDriveEta,
   extractCriticalOpsAlerts,
@@ -216,8 +220,9 @@ export const TEST_CASES = [
     async fn() {
       const cases = [
         { type: 'resort', cond: { snow24In: 12, rain24In: 0, tempF: 26, windGustMph: 20, freezingLevelFt: 2500, baseElevFt: 4000 }, primary: 'Snowboard' },
-        { type: 'resort', cond: { snow24In: 3, rain24In: 0, tempF: 29, windGustMph: 14, freezingLevelFt: 2800, baseElevFt: 3000 }, primary: 'Snowskate' },
-        { type: 'resort', cond: { snow24In: 0, rain24In: 0, tempF: 36, windGustMph: 10, freezingLevelFt: 3400, baseElevFt: 3000 }, primary: 'Snowskate' },
+        { type: 'resort', cond: { snow24In: 3, rain24In: 0, tempF: 29, windGustMph: 14, freezingLevelFt: 2800, baseElevFt: 3000 }, primary: 'Snowskate', secondary: 'Snowboard' },
+        { type: 'resort', cond: { snow24In: 1.8, rain24In: 0, tempF: 27, windGustMph: 12, freezingLevelFt: 2600, baseElevFt: 3000 }, primary: 'Snowskate', secondary: 'Alpine Ski' },
+        { type: 'resort', cond: { snow24In: 0, rain24In: 0, tempF: 36, windGustMph: 10, freezingLevelFt: 3400, baseElevFt: 3000 }, primary: 'Snowskate', secondary: 'Alpine Ski' },
         { type: 'resort', cond: { snow24In: 0.5, rain24In: 0, tempF: 24, windGustMph: 12, freezingLevelFt: 2000, baseElevFt: 4000 }, primary: 'Alpine Ski' },
         { type: 'resort', cond: { snow24In: 0, rain24In: 0.4, tempF: 39, windGustMph: 25, freezingLevelFt: 5500, baseElevFt: 3000 }, primary: 'Hold / Wait' },
         { type: 'xc', cond: { snow24In: 7, rain24In: 0, tempF: 25, baseElevFt: 2500 }, primary: 'Classic XC' },
@@ -227,6 +232,16 @@ export const TEST_CASES = [
       for (const c of cases) {
         const res = recommendDiscipline(c.cond, c.type);
         assertEqual(res.primary, c.primary, `${c.type} ${JSON.stringify(c.cond)}`);
+        if (c.secondary) {
+          assertEqual(res.secondary, c.secondary, `paired ski/snowboard for ${JSON.stringify(c.cond)}`);
+        }
+        if (res.primary === 'Snowskate') {
+          assert(
+            res.secondary === 'Snowboard' || res.secondary === 'Alpine Ski',
+            'Snowskate MUST always include explicit Alpine Ski vs Snowboard pairing'
+          );
+          assertEqual(formatDisciplineLabel(res), `Snowskate / ${res.secondary}`, 'formatDisciplineLabel includes paired Ski/Snowboard');
+        }
       }
     },
   },
@@ -894,6 +909,81 @@ export const TEST_CASES = [
         },
       });
       assertEqual(quietAlerts.length, 0, 'normal day emits zero critical ops alerts');
+    },
+  },
+  {
+    // Verify upcoming rain intensity classification, sky cover icons (sunny/partly-cloudy/cloudy),
+    // Open-Meteo cloud_cover parsing, and next-24h hourly snow/rain/mix breakdown.
+    name: 'rain outlook, sky cover classifier, and 24h hourly breakdown handle snow, mix, rain, and clear skies',
+    async fn() {
+      // 1) Sky condition classifier
+      assertEqual(classifySkyCondition({ cloudCoverPct: 12, snowfallIn: 0, rainIn: 0 }).state, 'sunny', '<30% cloud -> sunny');
+      assertEqual(classifySkyCondition({ cloudCoverPct: 50, snowfallIn: 0, rainIn: 0 }).state, 'partly-cloudy', '30-70% cloud -> partly-cloudy');
+      assertEqual(classifySkyCondition({ cloudCoverPct: 88, snowfallIn: 0, rainIn: 0 }).state, 'cloudy', '>70% cloud -> cloudy');
+      assertEqual(classifySkyCondition({ cloudCoverPct: 80, snowfallIn: 0.4, rainIn: 0 }).state, 'cloudy', 'active snow -> cloudy');
+
+      // 2) Rain intensity tiers (none / light / moderate / heavy)
+      const t0 = Date.parse('2026-12-25T20:00:00Z');
+      const mkHrs = (rainFn, snowFn = () => 0, tempFn = () => 36) =>
+        Array.from({ length: 24 }, (_, i) => ({
+          timeIso: new Date(t0 + i * 3600_000).toISOString(),
+          dateKey: '2026-12-25',
+          rainIn: rainFn(i),
+          snowfallIn: snowFn(i),
+          tempF: tempFn(i),
+          cloudCoverPct: i < 6 ? 15 : i < 12 ? 50 : 92,
+        }));
+
+      const drySummary = summarizeUpcomingRain(mkHrs(() => 0, () => 0.3, () => 26), t0, 24);
+      assertEqual(drySummary.willRain, false, 'all-snow 24h -> willRain false');
+      assertEqual(drySummary.intensity, 'none');
+
+      const lightSummary = summarizeUpcomingRain(mkHrs((i) => (i === 4 || i === 5 ? 0.05 : 0)), t0, 24);
+      assertEqual(lightSummary.willRain, true, 'light rain detected');
+      assertEqual(lightSummary.intensity, 'light');
+      assertEqual(lightSummary.rainingNow, false, 'rain starts later');
+
+      const modSummary = summarizeUpcomingRain(mkHrs((i) => (i < 4 ? 0.14 : 0)), t0, 24);
+      assertEqual(modSummary.intensity, 'moderate', '0.14"/hr -> moderate');
+      assertEqual(modSummary.rainingNow, true, 'raining now detected');
+
+      const heavySummary = summarizeUpcomingRain(mkHrs((i) => (i === 2 ? 0.34 : 0.05)), t0, 24);
+      assertEqual(heavySummary.intensity, 'heavy', '0.34"/hr -> heavy');
+      assertEqual(heavySummary.severity, 'red');
+
+      // 3) Next 24h hourly breakdown with snow + mix + rain + sky states
+      const mixedHrs = mkHrs(
+        (i) => (i >= 18 ? 0.12 : i >= 14 ? 0.05 : 0),
+        (i) => (i < 16 ? 0.4 : 0),
+        (i) => (i >= 18 ? 37 : i >= 14 ? 33 : 27)
+      );
+      const b24 = buildNext24hBreakdown(mixedHrs, t0);
+      assertEqual(b24.items.length, 24, 'returns 24 hourly rows');
+      assert(b24.snowHours > 0 && b24.mixHours > 0 && b24.rainHours > 0, 'detects snow, mix, and rain hours');
+      assertEqual(b24.mixSummary, 'Snow & Rain Mix');
+
+      // 4) Open-Meteo parser extracts hourly cloudCoverPct & daily avgCloudCoverPct
+      const omParsed = parseOpenMeteoForecast(
+        {
+          hourly_units: { freezing_level_height_gfs_hrrr: 'm' },
+          hourly: {
+            time: ['2026-12-25T10:00', '2026-12-25T11:00'],
+            snowfall_gfs_hrrr: [0, 0.2],
+            rain_gfs_hrrr: [0, 0],
+            precipitation_gfs_hrrr: [0, 0.02],
+            temperature_2m_gfs_hrrr: [26, 27],
+            freezing_level_height_gfs_hrrr: [800, 820],
+            wind_speed_10m_gfs_hrrr: [10, 12],
+            wind_gusts_10m_gfs_hrrr: [18, 22],
+            cloud_cover_gfs_hrrr: [20, 80],
+            weather_code_gfs_hrrr: [1, 71],
+          },
+        },
+        'snoqualmie'
+      );
+      assertEqual(omParsed.hours[0].cloudCoverPct, 20, 'parses hourly cloudCoverPct');
+      assertEqual(omParsed.hours[1].weatherCode, 71, 'parses hourly weatherCode');
+      assertEqual(omParsed.daily[0].avgCloudCoverPct, 50, 'computes daily avgCloudCoverPct');
     },
   },
   {
