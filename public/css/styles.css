@@ -1724,9 +1724,11 @@ a:hover {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 7px;
+  padding-bottom: 10px;
 }
 
 .day-col {
+  position: relative;
   background: var(--surface-2);
   border: 1.5px solid var(--border);
   border-radius: 11px;
@@ -1740,14 +1742,21 @@ a:hover {
   min-width: 0;
 }
 
-.day-col.best {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+.day-col.best::after {
+  content: '';
+  position: absolute;
+  left: 16%;
+  right: 16%;
+  bottom: -9px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--green);
 }
 
 .day-col.selected {
   box-shadow: 0 0 0 2px var(--accent);
   border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .day-col.rain-day {

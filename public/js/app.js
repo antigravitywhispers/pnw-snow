@@ -1752,10 +1752,11 @@ function renderPlanTab() {
   });
 
   if (dayCards[bestDayIdx]) dayCards[bestDayIdx].isBest = true;
-  const selectedDayIdx =
+  const manualSelectedDayIdx =
     state.selectedForecastDayIdx != null && dayCards[state.selectedForecastDayIdx]
       ? state.selectedForecastDayIdx
-      : bestDayIdx;
+      : null;
+  const selectedDayIdx = manualSelectedDayIdx != null ? manualSelectedDayIdx : bestDayIdx;
   const selDay = dayCards[selectedDayIdx] || dayCards[0] || null;
 
   const containerWidth = Math.max(
@@ -1963,7 +1964,8 @@ function renderPlanTab() {
               : c.spread.modelCount >= 2 && c.spread.maxSnowIn > c.spread.minSnowIn
                 ? `${c.spread.minSnowIn}–${fmtSnow(c.spread.maxSnowIn, state.unitSystem)}`
                 : fmtTemp(c.d.tempAvgF, state.unitSystem);
-            return `<div class="day-col ${c.isBest ? 'best' : ''} ${c.isRainDay ? 'rain-day' : ''} ${c.idx === selectedDayIdx ? 'selected' : ''}" data-fc-day="${c.idx}" role="button" tabindex="0">
+            const isManuallySelected = manualSelectedDayIdx != null && c.idx === manualSelectedDayIdx;
+            return `<div class="day-col ${c.isBest ? 'best' : ''} ${c.isRainDay ? 'rain-day' : ''} ${isManuallySelected ? 'selected' : ''}" data-fc-day="${c.idx}" role="button" tabindex="0" aria-pressed="${isManuallySelected ? 'true' : 'false'}">
               <div class="day-hdr">
                 <div class="day-dow">${esc(c.p.weekday)}</div>
                 <div class="day-date">${c.p.month}/${c.p.day}</div>
@@ -2923,7 +2925,8 @@ function bindEvents() {
     }
     const fcDay = e.target.closest('[data-fc-day]');
     if (fcDay) {
-      state.selectedForecastDayIdx = Number(fcDay.dataset.fcDay);
+      const clickedIdx = Number(fcDay.dataset.fcDay);
+      state.selectedForecastDayIdx = state.selectedForecastDayIdx === clickedIdx ? null : clickedIdx;
       renderPlanTab();
       return;
     }
