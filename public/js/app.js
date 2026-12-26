@@ -548,34 +548,38 @@ function renderCamCardMarkup(cam) {
 function computeAtAGlanceStatus(snap) {
   if (snap.type === 'xc') {
     const tier = snap.xcGrooming?.tier || snap.pick.tier;
-    if (tier === 'avoid') return { cls: 'bad', tone: 'red', glyph: '✕', note: snap.xcGrooming?.verdict || 'Skip XC' };
-    if (tier === 'caution' || tier === 'unknown') return { cls: 'warn', tone: 'orange', glyph: '!', note: snap.xcGrooming?.verdict || 'Check Report' };
-    return { cls: 'ok', tone: 'green', glyph: '✓', note: snap.xcGrooming?.verdict || 'Groomed' };
+    if (tier === 'avoid') return { cls: 'bad', tone: 'red', glyph: '✕', note: snap.xcGrooming?.verdict || 'Skip XC', passPill: null };
+    if (tier === 'caution' || tier === 'unknown') return { cls: 'warn', tone: 'orange', glyph: '!', note: snap.xcGrooming?.verdict || 'Check Report', passPill: null };
+    return { cls: 'ok', tone: 'green', glyph: '✓', note: snap.xcGrooming?.verdict || 'Groomed', passPill: null };
   }
   const cLevel = snap.closure?.level || 'unknown';
   const isBlocked = snap.pass?.status === 'blackout-no-night';
   const isNightOnly = snap.pass?.status === 'night-only';
+  const passPill = isBlocked
+    ? { text: `Pass: ${snap.pass.badge}`, severity: 'danger' }
+    : isNightOnly
+      ? { text: 'Pass: 3 PM+ only', severity: 'warn' }
+      : null;
   if (cLevel === 'red' || snap.pick.tier === 'avoid' || isBlocked) {
     return {
       cls: 'bad',
       tone: 'red',
       glyph: '✕',
-      note: cLevel === 'red' ? snap.closure.chipLabel : isBlocked ? snap.pass.badge : snap.pick.verdict,
+      note: cLevel === 'red' ? snap.closure.chipLabel : snap.closure?.chipLabel || snap.pick.verdict,
+      passPill,
     };
   }
   if (cLevel === 'orange' || cLevel === 'yellow' || isNightOnly || snap.pick.tier === 'caution') {
-    const bits = [];
-    if (snap.closure && cLevel !== 'green' && cLevel !== 'unknown') bits.push(snap.closure.chipLabel);
-    if (isNightOnly) bits.push(snap.pass.badge);
-    const tone = cLevel === 'yellow' && !isNightOnly ? 'yellow' : 'orange';
+    const tone = cLevel === 'orange' ? 'orange' : cLevel === 'yellow' ? 'yellow' : isNightOnly ? 'orange' : 'orange';
     return {
       cls: tone === 'yellow' ? 'warn warn-yellow' : 'warn',
       tone,
       glyph: '!',
-      note: bits.join(' · ') || snap.pick.verdict,
+      note: snap.closure && cLevel !== 'unknown' ? snap.closure.chipLabel : snap.pick.verdict,
+      passPill,
     };
   }
-  return { cls: 'ok', tone: 'green', glyph: '✓', note: snap.closure?.chipLabel || 'Open' };
+  return { cls: 'ok', tone: 'green', glyph: '✓', note: snap.closure?.chipLabel || 'Open', passPill };
 }
 
 function renderSnowQualityChip(snap) {
@@ -1082,7 +1086,8 @@ function renderNowTab() {
                     <div class="opt-b-title">${esc(g.title)}</div>
                     ${renderSnowQualityChip(g.snap)}
                   </div>
-                  <div class="opt-b-sub"><span class="status-inline status-${esc(st.tone || 'unknown')}">${esc(st.note)}</span>${g.snap.closesAt ? ` · <span class="closes-inline" data-glance-closes="${esc(g.key)}">Closes ${esc(g.snap.closesAt)}</span>` : ''} · ${esc(fmtTemp(g.snap.tempF, state.unitSystem))} · <span class="eta-inline ${esc(g.snap.driveEta.etaCls)}" title="${esc(g.snap.driveEta.title)}">${esc(driveMin)}</span></div>
+                  <div class="opt-b-sub"><span class="status-inline status-${esc(st.tone || 'unknown')}">${esc(st.note)}</span>${g.snap.closesAt ? `<span class="sub-sep">·</span><span class="closes-inline" data-glance-closes="${esc(g.key)}">Closes ${esc(g.snap.closesAt)}</span>` : ''}<span class="sub-sep">·</span><span class="temp-inline">${esc(fmtTemp(g.snap.tempF, state.unitSystem))}</span><span class="sub-sep">·</span><span class="eta-inline ${esc(g.snap.driveEta.etaCls)}" title="${esc(g.snap.driveEta.title)}">${esc(driveMin)}</span></div>
+                  ${st.passPill ? `<div class="glance-pass-pill ${esc(st.passPill.severity)}">${esc(st.passPill.text)}</div>` : ''}
                 </div>
               </div>
 
