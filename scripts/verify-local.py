@@ -24,7 +24,7 @@ REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 class AppHandler(http.server.SimpleHTTPRequestHandler):
     def translate_path(self, path):
         clean = path.split("?", 1)[0].split("#", 1)[0]
-        if clean in ("/__unit_runner.html", "/__narrow360.html"):
+        if clean in ("/__unit_runner.html", "/__viewport_frame.html"):
             return clean
         if clean.startswith("/tests/") or clean.startswith("/functions/") or clean.startswith("/public/"):
             return os.path.join(REPO_DIR, clean.lstrip("/"))
@@ -47,7 +47,7 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(html)
             return
-        if self.path.split("?", 1)[0] == "/__narrow360.html":
+        if self.path.split("?", 1)[0] == "/__viewport_frame.html":
             html = b"""<!DOCTYPE html><html><body style="margin:0;padding:0;background:#111"><iframe id="f" src="/?demo=1" style="width:360px;height:800px;border:0;display:block"></iframe></body></html>"""
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -208,48 +208,67 @@ def main():
             assert m["sw"] <= m["iw"] + 2 and len(m["e"]) == 0, f"Desktop {tab} failed: {m}"
             shot(f"demo_desktop_{tab}_dusk")
 
-        # Stage 2a: True 360px narrow-mobile card-containment invariant across ALL demo scenarios & tabs
-        # (Catches child cards overflowing parent cards even when body has overflow-x:hidden,
-        #  and bypasses Linux headless Firefox's ~450px minimum outer window width.)
-        client.cmd("WebDriver:SetWindowRect", {"width": 600, "height": 900})
-        client.cmd("WebDriver:Navigate", {"url": f"http://127.0.0.1:{http_port}/__narrow360.html"})
+        # Stage 2a: Parametric responsive width & DOM-generic element containment sweep
+        # Exercises narrow phone -> standard phone -> breakpoint edges across all demo scenarios & tabs.
+        # Verifies actual rendered innerWidth matches each target width (bypassing Linux headless Firefox's
+        # ~450px minimum outer window width) and checks child-to-parent bounding-box containment even when
+        # html/body has overflow-x:hidden, skipping intentional horizontal scrollers (overflow-x: auto|scroll).
+        sweep_widths = [360, 390, 719, 720]
+        client.cmd("WebDriver:SetWindowRect", {"width": 900, "height": 900})
+        client.cmd("WebDriver:Navigate", {"url": f"http://127.0.0.1:{http_port}/__viewport_frame.html"})
         time.sleep(0.8)
-        for scenario in ["powder_weekend", "monday_groomed", "rain_slush_alert"]:
-            js("""
-              const f = document.getElementById('f');
-              const d = f.contentDocument;
-              d.querySelector(`[data-demo-scenario='${arguments[0]}']`)?.click();
-            """, [scenario])
-            time.sleep(0.25)
-            for tab in ["now", "cams", "history", "plan", "drive"]:
-                res360 = js("""
-                  const f = document.getElementById('f');
-                  const w = f.contentWindow;
-                  const d = f.contentDocument;
-                  d.querySelector(`.mobile-tabbar [data-tab='${arguments[0]}']`)?.click();
-                  const iw = w.innerWidth;
-                  const offenders = [];
-                  for (const card of d.querySelectorAll('.card')) {
-                    const cr = card.getBoundingClientRect();
-                    if (cr.width <= 0 || cr.height <= 0) continue;
-                    if (cr.right > iw + 2) {
-                      offenders.push(`card#${card.id || card.className}: right=${Math.round(cr.right)} > iw=${iw}`);
-                    }
-                    for (const child of card.querySelectorAll('article, .opt-b-card, .pass-box, .glance-rain-strip, .day-strip')) {
-                      const r = child.getBoundingClientRect();
-                      if (r.width <= 0 || r.height <= 0) continue;
-                      if (r.right > cr.right + 1.5 || r.right > iw + 1.5) {
-                        offenders.push(`${child.className}: right=${Math.round(r.right)} > parent=${Math.round(cr.right)} (iw=${iw})`);
+        for target_w in sweep_widths:
+            js("const f = document.getElementById('f'); f.style.width = `${arguments[0]}px`;", [target_w])
+            time.sleep(0.15)
+            for scenario in ["powder_weekend", "monday_groomed", "rain_slush_alert"]:
+                js("""
+                  const d = document.getElementById('f').contentDocument;
+                  d.querySelector(`[data-demo-scenario='${arguments[0]}']`)?.click();
+                """, [scenario])
+                time.sleep(0.15)
+                for tab in ["now", "cams", "history", "plan", "drive"]:
+                    res_w = js("""
+                      const f = document.getElementById('f');
+                      const w = f.contentWindow;
+                      const d = f.contentDocument;
+                      const navSel = w.innerWidth >= 960 ? `.desktop-nav [data-tab='${arguments[0]}']` : `.mobile-tabbar [data-tab='${arguments[0]}']`;
+                      (d.querySelector(navSel) || d.querySelector(`[data-tab='${arguments[0]}']`))?.click();
+                      const iw = w.innerWidth;
+                      const offenders = [];
+                      const isScroller = (el) => {
+                        const ox = w.getComputedStyle(el).overflowX;
+                        return ox === 'auto' || ox === 'scroll';
+                      };
+                      const hasScrollAncestor = (el, stopAt) => {
+                        let cur = el.parentElement;
+                        while (cur && cur !== stopAt) {
+                          if (isScroller(cur)) return true;
+                          cur = cur.parentElement;
+                        }
+                        return false;
+                      };
+                      for (const card of d.querySelectorAll('.card')) {
+                        const cr = card.getBoundingClientRect();
+                        if (cr.width <= 0 || cr.height <= 0) continue;
+                        if (cr.right > iw + 2) {
+                          offenders.push(`card#${card.id || card.className}: right=${Math.round(cr.right)} > iw=${iw}`);
+                        }
+                        for (const child of card.querySelectorAll(':scope > *, article')) {
+                          if (isScroller(child) || hasScrollAncestor(child, card)) continue;
+                          const r = child.getBoundingClientRect();
+                          if (r.width <= 0 || r.height <= 0) continue;
+                          if (r.right > cr.right + 1.5 || r.right > iw + 1.5) {
+                            offenders.push(`${child.tagName.toLowerCase()}.${child.className}: right=${Math.round(r.right)} > parent=${Math.round(cr.right)} (iw=${iw})`);
+                          }
+                        }
                       }
-                    }
-                  }
-                  return { iw, sw: d.documentElement.scrollWidth, offenders };
-                """, [tab])
-                assert res360["iw"] == 360, f"Expected true 360px frame, got {res360['iw']}"
-                assert res360["sw"] <= res360["iw"] + 2 and not res360["offenders"], (
-                    f"360px containment failed ({scenario}/{tab}): {res360}"
-                )
-        print("Stage 2a True 360px Card Containment (3 scenarios x 5 tabs): PASSED")
+                      return { iw, sw: d.documentElement.scrollWidth, offenders };
+                    """, [tab])
+                    assert abs(res_w["iw"] - target_w) <= 2, f"Expected true {target_w}px frame, got {res_w['iw']}"
+                    assert res_w["sw"] <= res_w["iw"] + 2 and not res_w["offenders"], (
+                        f"Responsive containment failed ({target_w}px / {scenario} / {tab}): {res_w}"
+                    )
+        print(f"Stage 2a Responsive Containment Sweep ({len(sweep_widths)} widths x 3 scenarios x 5 tabs): PASSED")
 
         # Stage 2b: Verify 30m SWR client cache behavior (<=30m hydrates immediately, >30m is purged)
         client.cmd("WebDriver:Navigate", {"url": f"http://127.0.0.1:{http_port}/"})
