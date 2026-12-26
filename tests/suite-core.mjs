@@ -961,6 +961,9 @@ export const TEST_CASES = [
       assertEqual(b24.items.length, 24, 'returns 24 hourly rows');
       assert(b24.snowHours > 0 && b24.mixHours > 0 && b24.rainHours > 0, 'detects snow, mix, and rain hours');
       assertEqual(b24.mixSummary, 'Snow & Rain Mix');
+      assertEqual(b24.minTempF, 27, 'tracks 24h min expected temp');
+      assertEqual(b24.maxTempF, 37, 'tracks 24h max expected temp');
+      assert(b24.avgTempF != null && b24.avgTempF > 27 && b24.avgTempF < 37, 'computes 24h expected average temp');
 
       // 4) Open-Meteo parser extracts hourly cloudCoverPct & daily avgCloudCoverPct
       const omParsed = parseOpenMeteoForecast(

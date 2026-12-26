@@ -2131,6 +2131,7 @@ export function buildNext24hBreakdown(hours = [], nowMs = Date.now()) {
   let rainHours = 0;
   let maxSnowHr = 0;
   let maxRainHr = 0;
+  const temps = [];
 
   const items = slice.map((h) => {
     const snow = Math.max(0, Number(h.snowfallIn) || 0);
@@ -2149,13 +2150,15 @@ export function buildNext24hBreakdown(hours = [], nowMs = Date.now()) {
     if (precipType === 'snow') snowHours++;
     else if (precipType === 'mix') mixHours++;
     else if (precipType === 'rain') rainHours++;
+    const tempVal = h.tempF != null && Number.isFinite(Number(h.tempF)) ? Number(h.tempF) : null;
+    if (tempVal != null) temps.push(tempVal);
 
     return {
       timeIso: h.timeIso,
       dateKey: h.dateKey,
       snowfallIn: Math.round(snow * 10) / 10,
       rainIn: Math.round(rain * 100) / 100,
-      tempF: h.tempF != null ? Number(h.tempF) : null,
+      tempF: tempVal,
       freezingLevelFt: h.freezingLevelFt != null ? Number(h.freezingLevelFt) : null,
       cloudCoverPct: h.cloudCoverPct != null ? Number(h.cloudCoverPct) : null,
       precipType,
@@ -2165,6 +2168,9 @@ export function buildNext24hBreakdown(hours = [], nowMs = Date.now()) {
 
   totalSnowIn = Math.round(totalSnowIn * 10) / 10;
   totalRainIn = Math.round(totalRainIn * 100) / 100;
+  const avgTempF = temps.length ? Math.round((temps.reduce((a, b) => a + b, 0) / temps.length) * 10) / 10 : null;
+  const minTempF = temps.length ? Math.round(Math.min(...temps) * 10) / 10 : null;
+  const maxTempF = temps.length ? Math.round(Math.max(...temps) * 10) / 10 : null;
 
   let mixSummary = 'Dry';
   if (rainHours > 0 && snowHours > 0) mixSummary = 'Snow & Rain Mix';
@@ -2183,6 +2189,9 @@ export function buildNext24hBreakdown(hours = [], nowMs = Date.now()) {
     rainHours,
     maxSnowHr,
     maxRainHr,
+    avgTempF,
+    minTempF,
+    maxTempF,
     mixSummary,
     rainSummary: summarizeUpcomingRain(slice, nowMs, 24),
   };

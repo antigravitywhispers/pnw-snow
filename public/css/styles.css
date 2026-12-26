@@ -1678,13 +1678,24 @@ a:hover {
 .hr24-type.type-mix { color: var(--purple); }
 
 .hr24-temp {
-  font-size: 0.69rem;
-  font-weight: 700;
+  font-size: 0.72rem;
+  font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
 
 .hr24-temp.cold { color: var(--text); }
 .hr24-temp.warm { color: var(--orange); }
+
+.day-temp {
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  line-height: 1.1;
+}
+.day-temp .t-hi { font-weight: 800; color: var(--text); }
+.day-temp .t-hi.warm { color: var(--orange); }
+.day-temp .t-sep { color: var(--muted); opacity: 0.65; margin: 0 1px; }
+.day-temp .t-lo { font-weight: 700; color: var(--muted); }
 
 .day-sky {
   display: flex;
@@ -2064,6 +2075,7 @@ a:hover {
   .day-bar-track { width: 22px; height: 44px; }
   .day-amt { font-size: 0.7rem; }
   .day-range-lbl { display: none; }
+  .day-temp { font-size: 0.59rem; letter-spacing: -0.02em; }
   .frz-pill { font-size: 0.57rem; padding: 2px 1px; }
   .day-disc { font-size: 0.58rem; }
   .st-pill { padding: 5px 6px; }

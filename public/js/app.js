@@ -1818,6 +1818,11 @@ function renderPlanTab() {
     state.unitSystem === 'metric'
       ? `${Math.round((Number(val) || 0) * 25.4 * 10) / 10}mm`
       : `${Number(val || 0).toFixed(2)}"`;
+  const fmtTempDeg = (tempF) => {
+    if (tempF == null || !Number.isFinite(Number(tempF))) return '—';
+    const n = Number(tempF);
+    return state.unitSystem === 'metric' ? `${Math.round(((n - 32) * 5) / 9)}°` : `${Math.round(n)}°`;
+  };
   const fmtHrClock = (iso, idx) => {
     const p = getPacificParts(iso);
     const h12 = p.hour % 12 === 0 ? 12 : p.hour % 12;
@@ -1841,7 +1846,7 @@ function renderPlanTab() {
       <div class="card-header">
         <div>
           <h2 class="card-title">Next 24h Hourly Breakdown — ${esc(spot.shortName)}</h2>
-          <p class="card-sub">Hour-by-hour snow, rain, wintry mix &amp; sky cover (${esc(fmtElev(spot.baseElevFt, state.unitSystem))}–${esc(fmtElev(spot.summitElevFt, state.unitSystem))})</p>
+          <p class="card-sub">Hour-by-hour snow, rain, wintry mix, expected avg temp &amp; sky cover (${esc(fmtElev(spot.baseElevFt, state.unitSystem))}–${esc(fmtElev(spot.summitElevFt, state.unitSystem))})</p>
         </div>
         <div class="chip-row">
           ${SPOTS.map(
@@ -1855,6 +1860,7 @@ function renderPlanTab() {
           <span class="badge badge-${next24h.totalSnowIn >= 3 ? 'epic' : next24h.totalSnowIn > 0 ? 'info' : 'neutral'}">24h Snow: ${esc(fmtSnow(next24h.totalSnowIn, state.unitSystem))}</span>
           <span class="badge badge-${next24h.rainSummary.willRain ? next24h.rainSummary.severity : 'green'}">${next24h.rainSummary.willRain ? `${esc(next24h.rainSummary.label)}: ${esc(fmtRainVal(next24h.totalRainIn))}` : '24h Rain: None'}</span>
           <span class="badge badge-${next24h.mixHours > 0 || (next24h.rainHours > 0 && next24h.snowHours > 0) ? 'yellow' : next24h.rainHours > 0 ? 'orange' : 'info'}">Mix: ${esc(next24h.mixSummary)}</span>
+          ${next24h.avgTempF != null ? `<span class="badge badge-${next24h.maxTempF != null && next24h.maxTempF > 32 ? 'yellow' : 'info'}">Avg Temp: ${esc(fmtTemp(next24h.avgTempF, state.unitSystem))}</span>` : ''}
         </div>
         <div class="hr24-sky-legend" aria-label="Sky cover legend">
           <span>${renderSkyIconSvg('sunny', 14)} Sunny</span>
@@ -1980,6 +1986,7 @@ function renderPlanTab() {
                 </div>
               </div>
               <div class="day-range-lbl">${esc(rangeLbl)}</div>
+              <div class="day-temp" title="Max ${esc(fmtTemp(c.d.tempMaxF, state.unitSystem))} / Min ${esc(fmtTemp(c.d.tempMinF, state.unitSystem))}"><span class="t-hi ${c.d.tempMaxF != null && c.d.tempMaxF > 32 ? 'warm' : ''}">${esc(fmtTempDeg(c.d.tempMaxF))}</span><span class="t-sep">/</span><span class="t-lo">${esc(fmtTempDeg(c.d.tempMinF))}</span></div>
               <div class="frz-pill ${frzCls}" title="Avg freezing level ${esc(fmtElev(frzFt, state.unitSystem))} vs Base ${esc(fmtElev(spot.baseElevFt, state.unitSystem))}">${esc(frzLbl)}</div>
               <div class="day-disc">${esc(c.shortDisc)}</div>
             </div>`;
@@ -1995,6 +2002,7 @@ function renderPlanTab() {
               </div>
               <div class="chip-row">
                 <span class="badge badge-epic">${selDay.isRainDay ? `${Number(selDay.d.rainIn || 0).toFixed(2)}" rain` : `${esc(fmtSnow(selDay.d.snowIn, state.unitSystem))}${selDay.spread.modelCount >= 2 && selDay.spread.maxSnowIn > selDay.spread.minSnowIn ? ` (${selDay.spread.minSnowIn}–${fmtSnow(selDay.spread.maxSnowIn, state.unitSystem)})` : ''}`}</span>
+                <span class="badge badge-${selDay.d.tempMaxF != null && selDay.d.tempMaxF > 32 ? 'yellow' : 'info'}">Max ${esc(fmtTemp(selDay.d.tempMaxF, state.unitSystem))} · Min ${esc(fmtTemp(selDay.d.tempMinF, state.unitSystem))}</span>
                 <span class="badge badge-${selDay.d.avgFreezingFt != null && selDay.d.avgFreezingFt > spot.baseElevFt ? 'red' : 'green'}">${state.unitSystem === 'metric' ? '0°C' : '32°F'} @ ${esc(fmtElev(selDay.d.avgFreezingFt, state.unitSystem))}</span>
                 <span class="badge badge-${(selDay.avgWindMph || 0) >= 25 ? 'yellow' : 'info'}">Avg Wind ${esc(fmtWind(selDay.avgWindMph, state.unitSystem))}</span>
                 <span class="badge badge-${(selDay.d.maxWindGustMph || 0) >= 35 ? 'orange' : 'info'}">Gusts ${esc(fmtWind(selDay.d.maxWindGustMph, state.unitSystem))}</span>
