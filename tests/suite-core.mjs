@@ -28,6 +28,7 @@ import {
   ALERTS_CACHE_TTL_MS,
   CLIENT_CACHE_VERSION,
   SPOTS,
+  QUICK_LINK_GROUPS,
   fmtSnow,
   fmtTemp,
 } from '../public/js/snow-engine.js';
@@ -987,6 +988,15 @@ export const TEST_CASES = [
       assertEqual(omParsed.hours[0].cloudCoverPct, 20, 'parses hourly cloudCoverPct');
       assertEqual(omParsed.hours[1].weatherCode, 71, 'parses hourly weatherCode');
       assertEqual(omParsed.daily[0].avgCloudCoverPct, 50, 'computes daily avgCloudCoverPct');
+
+      // 5) Quick Links directory preserves all 13 original source links with descriptive labels
+      const allQuickLinks = QUICK_LINK_GROUPS.flatMap((g) => g.links);
+      assertEqual(allQuickLinks.length, 13, 'includes all 13 original user links');
+      for (const lk of allQuickLinks) {
+        assert(lk.label && lk.label.length >= 6, `label present for ${lk.url}`);
+        assert(lk.info && lk.info.length >= 12, `descriptive info present for ${lk.label}`);
+        assert(/^https:\/\//.test(lk.url), `valid https URL for ${lk.label}`);
+      }
     },
   },
   {

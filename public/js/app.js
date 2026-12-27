@@ -2,6 +2,7 @@ import {
   ORIGIN_KIRKLAND,
   SPOTS,
   SPOT_MAP,
+  QUICK_LINK_GROUPS,
   FORECAST_MODELS,
   evaluatePassAccess,
   getNextBlackoutDate,
@@ -1327,6 +1328,36 @@ function renderNowTab() {
 
     <div id="now-subtab-panel" role="tabpanel">
       ${renderSubTabContent()}
+    </div>
+
+    <!-- Quick Links Directory (All Original Source Pages) -->
+    <div class="card" id="now-quick-links-card">
+      <div class="card-header" style="margin-bottom:8px">
+        <div>
+          <h2 class="card-title">Quick Links &amp; Original Sources</h2>
+          <p class="card-sub">Direct access to official resort reports, highway passes, grooming, weather &amp; Reddit</p>
+        </div>
+      </div>
+      <div class="quick-links-groups">
+        ${QUICK_LINK_GROUPS.map(
+          (grp) => `<section class="quick-links-group">
+            <h3 class="quick-links-group-title">${esc(grp.title)}</h3>
+            <div class="quick-links-grid">
+              ${grp.links
+                .map(
+                  (lk) => `<a class="quick-link-tile" href="${esc(lk.url)}" target="_blank" rel="noopener noreferrer">
+                    <div class="quick-link-top">
+                      <span class="quick-link-label">${esc(lk.label)}</span>
+                      <span class="quick-link-arrow" aria-hidden="true">↗</span>
+                    </div>
+                    <div class="quick-link-info">${esc(lk.info)}</div>
+                  </a>`
+                )
+                .join('')}
+            </div>
+          </section>`
+        ).join('')}
+      </div>
     </div>
   `;
 

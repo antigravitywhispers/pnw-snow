@@ -126,6 +126,93 @@ export const SPOTS = [
 
 export const SPOT_MAP = Object.fromEntries(SPOTS.map((s) => [s.id, s]));
 
+// User's original go-to reference links grouped by corridor/area for the Quick Links card on Now.
+export const QUICK_LINK_GROUPS = [
+  {
+    id: 'snoqualmie',
+    title: 'Summit at Snoqualmie & I-90',
+    links: [
+      {
+        label: 'Summit Mountain Report & Webcams',
+        info: 'Daily snow report, lift/trail status & live webcams',
+        url: 'https://www.summitatsnoqualmie.com/mountain-report#webcams',
+      },
+      {
+        label: 'Summit Operating Hours',
+        info: 'Daily & night skiing hours by base area',
+        url: 'https://www.summitatsnoqualmie.com/hours?location=summitWest',
+      },
+      {
+        label: 'WSDOT Snoqualmie Pass (I-90)',
+        info: 'Roadway conditions, chain rules & highway pass cams',
+        url: 'https://wsdot.com/travel/real-time/mountainpasses/snoqualmie',
+      },
+      {
+        label: 'Google Weather — Snoqualmie Pass',
+        info: 'Hourly & 10-day weather forecast summary',
+        url: 'https://www.google.com/search?q=snoqualmie+pass+weather',
+      },
+      {
+        label: 'r/SummitAtSnoqualmie',
+        info: 'Recent rider reports, lift holds & power/pass updates',
+        url: 'https://www.reddit.com/r/SummitAtSnoqualmie/',
+      },
+    ],
+  },
+  {
+    id: 'stevens',
+    title: 'Stevens Pass & US-2',
+    links: [
+      {
+        label: 'Stevens Weather Report',
+        info: 'Official snowfall totals, base depth & snow report',
+        url: 'https://www.stevenspass.com/the-mountain/mountain-conditions/weather-report.aspx',
+      },
+      {
+        label: 'Stevens Lift & Terrain Status',
+        info: 'Live open/closed lifts & trails (frontside & backside)',
+        url: 'https://www.stevenspass.com/the-mountain/mountain-conditions/lift-and-terrain-status.aspx',
+      },
+      {
+        label: 'Stevens Mountain Cams',
+        info: 'Live mountain webcams & base/summit views',
+        url: 'https://www.stevenspass.com/the-mountain/mountain-conditions/mountain-cams.aspx',
+      },
+      {
+        label: 'WSDOT Stevens Pass (US-2)',
+        info: 'Roadway conditions, chain rules & highway pass cams',
+        url: 'https://wsdot.com/travel/real-time/mountainpasses/stevens',
+      },
+      {
+        label: 'Google Weather — Stevens Pass',
+        info: 'Hourly & 10-day weather forecast summary',
+        url: 'https://www.google.com/search?q=stevens+pass+weather',
+      },
+      {
+        label: 'r/stevenspass (New)',
+        info: 'Recent rider reports, parking & outage chatter',
+        url: 'https://www.reddit.com/r/stevenspass/new/',
+      },
+    ],
+  },
+  {
+    id: 'xc',
+    title: 'Cross-Country & Sno-Parks',
+    links: [
+      {
+        label: 'Kongsbergers Grooming Report',
+        info: 'XC grooming & parking updates (Cabin Creek & Erling Stordahl / Crystal Springs)',
+        url: 'https://www.kongsbergers.org/GroomingReport.html',
+      },
+      {
+        label: 'Crystal Springs Sno-Park (WA Parks)',
+        info: 'Sno-Park access, trail map & permit details',
+        url: 'https://parks.wa.gov/find-sno-parks/crystal-springs-sno-park',
+      },
+    ],
+  },
+];
+
 export const FORECAST_MODELS = [
   { id: 'gfs_hrrr', label: 'HRRR', color: '#0284c7', shortRangeHours: 48 },
   { id: 'ecmwf_ifs', label: 'ECMWF', color: '#7c3aed', shortRangeHours: 168 },

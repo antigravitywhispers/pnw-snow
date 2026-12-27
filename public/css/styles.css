@@ -1433,6 +1433,79 @@ a:hover {
   border: 1px solid var(--red);
 }
 
+/* Quick Links Directory (bottom of Now tab) */
+.quick-links-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.quick-links-group {
+  min-width: 0;
+}
+
+.quick-links-group-title {
+  margin: 0 0 6px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.quick-links-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+}
+
+.quick-link-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  text-decoration: none;
+  min-width: 0;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.quick-link-tile:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  text-decoration: none;
+}
+
+.quick-link-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.quick-link-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--accent);
+  line-height: 1.25;
+}
+
+.quick-link-arrow {
+  font-size: 0.76rem;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.quick-link-info {
+  font-size: 0.72rem;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
 .opt-b-viz {
   margin-top: auto;
   background: var(--surface);
@@ -2134,6 +2207,9 @@ a:hover {
     display: block;
   }
   .grid-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .quick-links-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .intel-compare-grid {
